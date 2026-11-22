@@ -13,7 +13,7 @@ import { createHlsPlayerConfig, registerHlsManifestBufferPolicy } from './hls-bu
 import { adjacentEpisodes } from './catalog-model';
 import { userMessage } from './ui-errors';
 import { advance, AUTOPLAY_COUNTDOWN_SECONDS, currentItem, cycleRepeat, playQueue, previous as previousInQueue, queueable, syncQueue, toggleShuffle, upcoming, upNext, type PlayQueue, type RepeatMode } from './play-queue';
-import { activeCue, adjacentChapterStart, chapterList, cueKey, currentChapterIndex, loadSegmentActions, playbackStallFallback, rememberVersion, seekBarProgress, SEGMENT_LABELS, segmentDecision, skipPromptVisible, type Chapter, clampSeek, classifyPlayerKey, cueBox, describePlayMethod, describeTranscode, formatBitrate, initialAudioIndex, initialSubtitleIndex, pickTrickplay, planAudioSelection, planSubtitleSelection, playbackTitle, rangesOf, seasonLabel, seekBounds, sessionPlayMethod, streamKind, streamLabel, timelineCues, trickplayFrame, type HlsBufferPolicyInput, type PlaybackChoice, type PlaybackStallFallbackState, type PlayMethod, type SessionTranscodingInfo, type TimelineCue, type TrickplayLevel, type TrickplayPreview } from './player-model';
+import { activeCue, adjacentChapterStart, chapterList, cueKey, currentChapterIndex, loadSegmentActions, pageHideStopDecision, playbackEndedAction, playbackStallFallback, rememberVersion, seekBarProgress, SEGMENT_LABELS, segmentDecision, skipPromptVisible, type Chapter, clampSeek, classifyPlayerKey, cueBox, describePlayMethod, describeTranscode, formatBitrate, initialAudioIndex, initialSubtitleIndex, pickTrickplay, planAudioSelection, planSubtitleSelection, playbackTitle, rangesOf, seasonLabel, seekBounds, sessionPlayMethod, streamKind, streamLabel, timelineCues, trickplayFrame, type HlsBufferPolicyInput, type PlaybackChoice, type PlaybackStallFallbackState, type PlayMethod, type SessionTranscodingInfo, type TimelineCue, type TrickplayLevel, type TrickplayPreview } from './player-model';
 import { BITRATE_CHOICES, loadPlaybackPreferences, PLAYER_SPEEDS, savePlaybackPreferences } from './device-profile';
 import { captionCss, loadCaptionStyle, primaryCueLine, SECONDARY_TRACK_LABEL } from './caption-style';
 import { disableHostFullscreen, enableHostFullscreen, hasNativeShell, hideHostMediaSession, hostMediaSessionInfo, hostSupports, updateHostMediaSession, updateHostVolume } from './native-host';
@@ -1148,6 +1148,7 @@ export function Player({ source, playbackSession, sessionOwner, api, tvClient, o
         const itemId = session.itemId;
         const media = mediaRef.current;
         const liveStreamId = session.liveStreamId;
+        const isLivePlayback = Boolean(playback?.isLive || item?.Type === 'TvChannel');
         const onReported = onReportedRef.current;
         let reportAudio = playback ? initialAudioIndex(playback) : null;
         let reportSubtitle = playback ? initialSubtitleIndex(playback) : null;
@@ -1206,7 +1207,18 @@ export function Player({ source, playbackSession, sessionOwner, api, tvClient, o
         };
         const onPulse = () => { if (owner.isCurrent(session)) reporter.pulse(); };
         const onEnded = () => {
-            reporter.stop(false);
+            const action = playbackEndedAction(isLivePlayback, progressWatchRef.current.liveReopenAttempted);
+            if (action === 'stop') {
+                reporter.stop(false);
+                return;
+            }
+            if (action === 'fail') {
+                setPlaybackError(t('Live TV stopped advancing after reconnecting.'));
+                reporter.stop(true);
+                return;
+            }
+            if (reopenInFlightRef.current) return;
+            void reopenLiveStreamRef.current();
         };
         const onMediaError = () => {
             if (engineRef.current !== 'native') return;
@@ -1214,10 +1226,24 @@ export function Player({ source, playbackSession, sessionOwner, api, tvClient, o
             reporter.stop(true);
         };
         let pageHidden = false;
-        const onHide = () => { pageHidden = true; reporter.stop(false, true); };
+        let liveRetainedOnHide = false;
+        const onHide = (event: PageTransitionEvent) => {
+            pageHidden = true;
+            liveRetainedOnHide = pageHideStopDecision(isLivePlayback, event.persisted) === 'retain';
+            if (liveRetainedOnHide) {
+                reporter.pulse();
+                return;
+            }
+            reporter.stop(false, true);
+        };
         const onShow = () => {
             if (!pageHidden || video.ended || !owner.isCurrent(session)) return;
             pageHidden = false;
+            if (liveRetainedOnHide) {
+                liveRetainedOnHide = false;
+                reporter.pulse();
+                return;
+            }
             void reporter.stopAsync(false, true).then(() => {
                 if (!owner.isCurrent(session)) return;
                 if (liveStreamId) void renegotiate({}, message => setPlaybackError(message));

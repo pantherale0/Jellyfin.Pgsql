@@ -102,7 +102,7 @@ Server query patches include [`jellyfin_home_api_performance`](patches.md#jellyf
 
 ## Live TV hardening
 
-**What:** Server patches improve guide queries, published URLs, tuner lifecycle, HLS stream opening, and recovery from stalled sources. Live TV readers keep a bitrate-aware two-second reserve and resume in chunk order after short stalls. UI Next includes On Now, Guide, Channels, and DVR views.
+**What:** Server patches improve guide queries, published URLs, tuner lifecycle, HLS stream opening, and recovery from stalled sources. Live TV readers keep a bitrate-aware two-second reserve and resume in chunk order after short stalls. UI Next includes On Now, Guide, Channels, and DVR views. Its player treats a Live TV `ended` event as a stalled tuner and reopens the stream once instead of reporting completion, and keeps the tuner alive when the page is hidden into the back/forward cache so returning resumes the same stream.
 
 **Where:** See the [Live TV patch group](patches.md#4-live-tv). The UI Next guide documents the client behavior and its browser playback path.
 

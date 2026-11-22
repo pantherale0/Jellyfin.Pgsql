@@ -177,6 +177,27 @@ export function observePlaybackProgress(watch: PlaybackProgressWatch, sample: Pl
     };
 }
 
+export type PlaybackEndedAction = 'stop' | 'reopen-live' | 'fail';
+
+/**
+ * A live stream never finishes. An `ended` event means the tuner stopped advancing,
+ * so reopen the stream once instead of reporting completion; a second end is a real failure.
+ */
+export function playbackEndedAction(isLive: boolean, liveReopenAttempted: boolean): PlaybackEndedAction {
+    if (!isLive) return 'stop';
+    return liveReopenAttempted ? 'fail' : 'reopen-live';
+}
+
+export type PageHideStopDecision = 'retain' | 'stop';
+
+/**
+ * A page hidden into the back/forward cache will be restored, so keep its live stream
+ * and tuner alive. A real unload must still report a clean stop for server-side cleanup.
+ */
+export function pageHideStopDecision(isLive: boolean, persisted: boolean): PageHideStopDecision {
+    return isLive && persisted ? 'retain' : 'stop';
+}
+
 export interface PlaybackStallFallbackState {
     confirmedAtMs: number[];
     attempts: number;
