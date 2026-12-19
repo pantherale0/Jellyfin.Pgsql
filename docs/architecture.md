@@ -35,6 +35,7 @@ Patches are applied in byte-order lexicographic order (`LC_ALL=C sort`). Locale 
 - `jellyfin_z_*` runs late so it can edit files already touched by earlier patches (HA leadership, Live TV RBAC allowlist, taste impressions).
 - `jellyfin_zz_*` runs late (for example, person identity).
 - `jellyfin_zzz_*` and later prefixes run after their dependencies (for example, by-name access, people queries, device playback options, and HLS lifecycle fixes).
+- `jellyfin_zzzzzzzz_*` is the late-band imported upstream fix layer: it sorts after all earlier fork patches, with one patch per upstream PR and order-sensitive companions listed in the [patch catalog](patches.md#8-imported-upstream-fixes-v124).
 
 Some patches document explicit prerequisites in a `#` preamble when apply order matters beyond lexicographic sort. Those comments are authoritative when refreshing patches.
 

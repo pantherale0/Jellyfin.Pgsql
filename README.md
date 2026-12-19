@@ -199,7 +199,7 @@ Startup environment logging redacts values whose names indicate credentials (inc
 
 ### How the image is built
 
-Server changes are stored as `jellyfin_*.patch` files in [`patches/`](patches/) and applied to the `jellyfin` submodule by [`scripts/apply-patches.sh`](scripts/apply-patches.sh). Docker builds the patched server and plugins, builds UI Next from `ui-next/`, and sets `JELLYFIN_WEB_DIR=/jellyfin/ui-next`.
+Server changes are stored as `jellyfin_*.patch` files in [`patches/`](patches/) and applied to the `jellyfin` submodule by [`scripts/apply-patches.sh`](scripts/apply-patches.sh). Docker builds the patched server and plugins, builds UI Next from `ui-next/`, and sets `JELLYFIN_WEB_DIR=/jellyfin/ui-next`. The runtime stage runs `apt-get upgrade` during each build and purges bootstrap/download tools after use, so rebuilding picks up available Debian stable security updates.
 
 ## Local Development & Debugging (Fast Loop)
 

@@ -97,14 +97,17 @@ ARG YTDLP_VERSION
 ARG YTDLP_SHA256
 ARG DENO_VERSION
 ARG DENO_SHA256
+ARG DEBIAN_FRONTEND=noninteractive
 
-# Install PostgreSQL 18 client tools for backup/restore functionality
+# Apply available stable security updates, then install PostgreSQL 18 client tools.
+# Bootstrap/download packages are purged after use so they are not in the runtime image.
 RUN apt-get update && \
-    apt-get install -y wget ca-certificates gnupg lsb-release unzip && \
+    apt-get upgrade -y && \
+    apt-get install -y --no-install-recommends wget ca-certificates gnupg lsb-release unzip && \
     wget --quiet -O - https://www.postgresql.org/media/keys/ACCC4CF8.asc | gpg --dearmor -o /usr/share/keyrings/postgresql-keyring.gpg && \
     echo "deb [signed-by=/usr/share/keyrings/postgresql-keyring.gpg] http://apt.postgresql.org/pub/repos/apt/ $(lsb_release -cs)-pgdg main" > /etc/apt/sources.list.d/pgdg.list && \
     apt-get update && \
-    apt-get install -y postgresql-client-18 xmlstarlet pgloader && \
+    apt-get install -y --no-install-recommends postgresql-client-18 xmlstarlet pgloader && \
     wget --quiet -O /usr/local/bin/yt-dlp "https://github.com/yt-dlp/yt-dlp/releases/download/${YTDLP_VERSION}/yt-dlp_linux" && \
     echo "${YTDLP_SHA256}  /usr/local/bin/yt-dlp" | sha256sum --check --strict && \
     chmod 0755 /usr/local/bin/yt-dlp && \
@@ -113,6 +116,7 @@ RUN apt-get update && \
     unzip -q /tmp/deno.zip deno -d /usr/local/bin && \
     chmod 0755 /usr/local/bin/deno && \
     rm -f /tmp/deno.zip && \
+    apt-get purge -y --auto-remove gnupg lsb-release unzip wget && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 

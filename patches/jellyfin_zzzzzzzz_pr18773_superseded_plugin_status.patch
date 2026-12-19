@@ -1,0 +1,62 @@
+diff --git a/Emby.Server.Implementations/Plugins/PluginManager.cs b/Emby.Server.Implementations/Plugins/PluginManager.cs
+index ff0feeaf11..fa45dbe900 100644
+--- a/Emby.Server.Implementations/Plugins/PluginManager.cs
++++ b/Emby.Server.Implementations/Plugins/PluginManager.cs
+@@ -422,7 +422,7 @@ namespace Emby.Server.Implementations.Plugins
+                 TargetAbi = versionInfo.TargetAbi ?? string.Empty,
+                 Timestamp = string.IsNullOrEmpty(versionInfo.Timestamp) ? DateTime.MinValue : DateTime.Parse(versionInfo.Timestamp, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal),
+                 Version = versionInfo.Version,
+-                Status = status == PluginStatus.Disabled ? PluginStatus.Disabled : PluginStatus.Active, // Keep disabled state.
++                Status = status is PluginStatus.Disabled or PluginStatus.Superseded ? status : PluginStatus.Active, // Keep disabled and superseded states.
+                 AutoUpdate = true,
+                 ImagePath = imagePath
+             };
+diff --git a/Emby.Server.Implementations/Updates/InstallationManager.cs b/Emby.Server.Implementations/Updates/InstallationManager.cs
+index cccdb3e6aa..8fd4b83e78 100644
+--- a/Emby.Server.Implementations/Updates/InstallationManager.cs
++++ b/Emby.Server.Implementations/Updates/InstallationManager.cs
+@@ -503,9 +503,9 @@ namespace Emby.Server.Implementations.Updates
+             var plugins = _pluginManager.Plugins;
+             foreach (var plugin in plugins)
+             {
+-                // Don't auto update when plugin marked not to, or when it's disabled or pending removal.
++                // Don't auto update when plugin marked not to, or when it's disabled, superseded or pending removal.
+                 if (plugin.Manifest?.AutoUpdate == false
+-                    || plugin.Manifest?.Status is PluginStatus.Disabled or PluginStatus.Deleted)
++                    || plugin.Manifest?.Status is PluginStatus.Disabled or PluginStatus.Superseded or PluginStatus.Deleted)
+                 {
+                     continue;
+                 }
+diff --git a/tests/Jellyfin.Server.Implementations.Tests/Plugins/PluginManagerTests.cs b/tests/Jellyfin.Server.Implementations.Tests/Plugins/PluginManagerTests.cs
+index ee41b968e1..9c50c5b1ac 100644
+--- a/tests/Jellyfin.Server.Implementations.Tests/Plugins/PluginManagerTests.cs
++++ b/tests/Jellyfin.Server.Implementations.Tests/Plugins/PluginManagerTests.cs
+@@ -239,6 +239,28 @@ namespace Jellyfin.Server.Implementations.Tests.Plugins
+             Assert.Equivalent(expectedManifest, result);
+         }
+ 
++        [Theory]
++        [InlineData(PluginStatus.Active)]
++        [InlineData(PluginStatus.Disabled)]
++        [InlineData(PluginStatus.Superseded)]
++        public async Task PopulateManifest_CatalogRefresh_PreservesPersistedStatus(PluginStatus status)
++        {
++            var packageInfo = GenerateTestPackage();
++            var pluginManager = new PluginManager(new NullLogger<PluginManager>(), null!, null!, null!, new Version(1, 0));
++            var manifest = new PluginManifest
++            {
++                Id = packageInfo.Id,
++                Name = packageInfo.Name,
++                Version = packageInfo.Versions[0].Version,
++                Status = status
++            };
++
++            Assert.True(pluginManager.SaveManifest(manifest, _pluginPath));
++            Assert.True(await pluginManager.PopulateManifest(packageInfo, new Version(1, 0), _pluginPath, status));
++
++            Assert.Equal(status, pluginManager.LoadManifest(_pluginPath).Manifest.Status);
++        }
++
+         [Fact]
+         public async Task PopulateManifest_ExistingImage_IsNotDownloaded()
+         {

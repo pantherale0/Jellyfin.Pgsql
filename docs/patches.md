@@ -592,3 +592,152 @@ For each patch: **What** (behaviour), **Why** (motivation), **Where** (key paths
 | **Related** | No public issue. Standalone; may need refreshing if a newer SDK widens CA1860 coverage to more upstream sites. |
 
 ---
+
+## 8. Imported upstream fixes (v12.4)
+
+Late-band `zzzzzzzz_` patches importing upstream Jellyfin bug fixes and security hardening onto the pinned v12.4 server. They sort after every existing fork patch so later fork changes are preserved.
+
+### `jellyfin_zzzzzzzz_pr16383_numeric_name_starts_with.patch`
+
+| | |
+|---|---|
+| **Target** | `jellyfin` |
+| **What** | `NameStartsWith` and related name filters match numeric item names, including padded/leading-zero prefixes. |
+| **Why** | Sort-name normalization removes punctuation/articles and pads numbers, so the filtered prefix did not match the original numeric name. |
+| **Where** | `BaseItem.cs`, `Folder.cs`, `Emby.Server.Implementations/Library/UserViewBuilder.cs`, `BaseItemRepository.QueryBuilding.cs`, `UserViewBuilderFilterTests.cs` |
+| **How** | Adds public `BaseItem.NormalizeSortNameFilter`, reuses sort normalization in query/Folder/UserViewBuilder name filters, and falls back to the raw prefix with leading zeros trimmed; adds regression tests. |
+| **Related** | [jellyfin#16383](https://github.com/jellyfin/jellyfin/pull/16383). |
+
+### `jellyfin_zzzzzzzz_pr16682_explicit_configuration_endpoints.patch`
+
+| | |
+|---|---|
+| **Target** | `jellyfin` |
+| **What** | Replaces the generic `GET/POST /System/Configuration/{key}` endpoints with explicit typed configuration endpoints (`Encoding`, `Network`, `Metadata`, `XbmcMetadata`, `LiveTv`), keeps root `GET/POST /System/Configuration`, and keeps the fork's `GET /System/Configuration/Branding` endpoint for UI Next. |
+| **Why** | The generic configuration endpoint had no stable OpenAPI contract and exposed arbitrary persisted configuration types. UI Next requires a branding GET and editing of fork-only encoding options. |
+| **Where** | `ConfigurationController.cs`, `ConfigurationMapper.cs`, `ConfigurationJsonTypeInfoModifier.cs`, `ApiServiceCollectionExtensions.cs`, `AdditionalModelFilter.cs`, `NetworkConfigurationDto.cs`, `EncodingOptionsDto.cs`, `MetadataConfigurationDto.cs`, `ServerConfigurationDto.cs`, `XbmcMetadataOptionsDto.cs`, `LiveTvOptionsDto.cs`, `ConfigurationControllerTests.cs` |
+| **How** | Maps internal configuration objects to/from typed DTOs with JSON type-info defaults; `GetDefaultMetadataOptions` is elevation-protected and `AdditionalModelFilter` no longer injects configuration schemas. Fork DTO/mapper include `LiveStreamKeepSeconds`, `LiveStreamProbeDelayMs`, `LiveStreamAnalyzeDurationMs`, `LiveStreamProbeSize`, `LiveStreamOpenTimeoutMs`, `LiveStreamReadTimeoutMs`, `LiveStreamHlsReadyTimeoutMs`, `EnableTranscodeCodecFallback`, and `EnableParallelCodecRace`. Added `GET Configuration/Branding` returning `BrandingOptionsDto` without exposing `SplashscreenLocation`. |
+| **Related** | [jellyfin#16682](https://github.com/jellyfin/jellyfin/pull/16682). Breaking for third-party clients/plugins that call `/System/Configuration/{key}` directly; UI Next uses the explicit routes. |
+
+### `jellyfin_zzzzzzzz_pr17642_container_creation_date.patch`
+
+| | |
+|---|---|
+| **Target** | `jellyfin` |
+| **What** | Keeps container `creation_time` out of the premiere-date fallback chain; stores it separately as `MediaInfo.ContainerCreationDate` and uses it only as a bounded year fallback. |
+| **Why** | Container creation timestamps reflect remux/download time, not release date, and could overwrite real premiere dates or production years. |
+| **Where** | `ProbeResultNormalizer.cs`, `MediaInfo.cs`, `AudioFileProber.cs`, `FFProbeVideoInfo.cs`, probe tests, `CONTRIBUTORS.md` |
+| **How** | Reads `creation_time` into `ContainerCreationDate` instead of `PremiereDate`; embedded-date handling only falls back to the container date when tags are absent and the video year is unknown or matches; audio track year falls back from `ProductionYear` to `ContainerCreationDate?.Year`. |
+| **Related** | [jellyfin#17642](https://github.com/jellyfin/jellyfin/pull/17642). |
+
+### `jellyfin_zzzzzzzz_pr18048_schedules_direct_api_contract.patch`
+
+| | |
+|---|---|
+| **Target** | `jellyfin` |
+| **What** | Refreshes Schedules Direct guide data according to the provider API contract: batched program requests, MD5 schedule/lineup caching, status/error-code handling, login/offline backoff, bounded image-download failure accounting, and failure reporting that preserves the existing guide. |
+| **Why** | Malformed, rate-limited, or offline Schedules Direct responses could wipe the guide or trigger account blocks; per-program requests were inefficient and dead image URLs kept retrying. |
+| **Where** | `SchedulesDirect.cs`, new `SchedulesDirectDtos/*` and cache classes, `ISchedulesDirectService.cs`, `ImageDownloadFailureAction.cs`, `HttpResponseBodyException.cs`, `GuideManager.cs`, `ListingsManager.cs`, `ImageController.cs`, `ProviderManager.cs`, `LibraryManager.cs`, `RecordingsMetadataManager.cs`, tests |
+| **How** | Adds schedule/lineup caches and batched program detail requests, maps API status/error codes, backs off on login/offline failures, tracks rejected image URIs and consecutive failures, and removes permanently failed images. `ProviderManager` throws `HttpResponseBodyException` for HTTP failures and non-image responses; `ListingsManager` throws when all providers fail instead of returning an empty guide; `GuideManager` checks image download eligibility and reports success/failure; `ImageController` routes non-local image handling through `ISchedulesDirectService`. |
+| **Related** | [jellyfin#18048](https://github.com/jellyfin/jellyfin/pull/18048). Apply before `jellyfin_zzzzzzzz_pr18305_no_secret_logging` and `jellyfin_zzzzzzzz_pr18917_image_cache_headers`. |
+
+### `jellyfin_zzzzzzzz_pr18275_dotignore_library_root.patch`
+
+| | |
+|---|---|
+| **Target** | `jellyfin` |
+| **What** | Confines `.ignore` file lookup to the containing library root. |
+| **Why** | Walking parent directories above a library root could let ignore files outside the library affect scans or expose host layout assumptions. |
+| **Where** | `ApplicationHost.cs`, `DotIgnoreIgnoreRule.cs`, `LibraryManager.cs`, `DotIgnoreLibraryRootTests.cs`, `LibraryRootIgnoreTests.cs`, `DotIgnoreIgnoreRuleTest.cs` |
+| **How** | Resolves ignore rules through DI and injects a cached library-root provider from `LibraryManager`; directory walk stops at the outermost containing library root. Refactors virtual-folder location discovery into `GetVirtualFolderLocations`/`GetLibraryRootPaths` reading `.mblink` links under `DefaultUserViewsPath`. |
+| **Related** | [jellyfin#18275](https://github.com/jellyfin/jellyfin/pull/18275). |
+
+### `jellyfin_zzzzzzzz_pr18305_no_secret_logging.patch`
+
+| | |
+|---|---|
+| **Target** | `jellyfin` |
+| **What** | Stops logging Quick Connect secrets, session access tokens, and Schedules Direct auth tokens. |
+| **Why** | Credentials and secrets in server logs could be reused by anyone with log access. |
+| **Where** | `QuickConnectManager.cs`, `SessionManager.cs`, `SchedulesDirect.cs` |
+| **How** | Logs only expiration state, device/user identifiers, or token timestamp instead of secret/token values. |
+| **Related** | [jellyfin#18305](https://github.com/jellyfin/jellyfin/pull/18305). Apply after `jellyfin_zzzzzzzz_pr18048_schedules_direct_api_contract`. |
+
+### `jellyfin_zzzzzzzz_pr18310_migration_exit_code.patch`
+
+| | |
+|---|---|
+| **Target** | `jellyfin` |
+| **What** | Sets process exit code 1 when `MigrateSystem` or `SeedSystem` startup fails. |
+| **Why** | Migration/seed failures previously returned exit code 0, hiding failures from scripts, CI, and orchestrators. |
+| **Where** | `Jellyfin.Server/Program.cs` |
+| **How** | In the `StartServer` catch block, sets `Environment.ExitCode = 1` unless the startup mode is null or `MediaServer`. |
+| **Related** | [jellyfin#18310](https://github.com/jellyfin/jellyfin/pull/18310). |
+
+### `jellyfin_zzzzzzzz_pr18494_invalid_enum_query_binding.patch`
+
+| | |
+|---|---|
+| **Target** | `jellyfin` |
+| **What** | Avoids exceptions and noisy logs when comma-delimited query parameters contain invalid enum values. |
+| **Why** | Malformed enum filter values reached the collection model binder and threw/logged during parsing instead of being handled as failed binding. |
+| **Where** | `CommaDelimitedCollectionModelBinder.cs`, binder tests |
+| **How** | Uses `Enum.TryParse(..., ignoreCase: true)` for enum element types and keeps the converter fallback for other element types. |
+| **Related** | [jellyfin#18494](https://github.com/jellyfin/jellyfin/pull/18494). |
+
+### `jellyfin_zzzzzzzz_pr18568_scope_suggestions_user.patch`
+
+| | |
+|---|---|
+| **Target** | `jellyfin` |
+| **What** | Scopes `/Items/Suggestions` to the requesting user and enforces self-or-admin access. |
+| **Why** | User-scoped suggestion requests could access another user's context. |
+| **Where** | `SuggestionsController.cs` |
+| **How** | Always calls `RequestHelpers.GetUserId(User, userId)` first (throwing for other non-admin users) and resolves the user only for the validated/empty id. |
+| **Related** | [jellyfin#18568](https://github.com/jellyfin/jellyfin/pull/18568); GHSA-72f8-2q8j-rxmr / CVE-2026-119551. |
+
+### `jellyfin_zzzzzzzz_pr18761_ffprobe_cancel_stop.patch`
+
+| | |
+|---|---|
+| **Target** | `jellyfin` |
+| **What** | Stops ffprobe when a metadata probe is cancelled or returns invalid/empty output. |
+| **Why** | Cancellation or failed deserialization could leak ffprobe processes, and missing outputs could trigger unhandled exceptions. |
+| **Where** | `MediaEncoder.cs` |
+| **How** | Moves stream copy/seek/deserialization and output/null checks inside the try block; the catch path stops the process before unregistering. |
+| **Related** | [jellyfin#18761](https://github.com/jellyfin/jellyfin/pull/18761). |
+
+### `jellyfin_zzzzzzzz_pr18773_superseded_plugin_status.patch`
+
+| | |
+|---|---|
+| **Target** | `jellyfin` |
+| **What** | Preserves the `Superseded` plugin status during catalog refresh and skips auto-updating superseded plugins. |
+| **Why** | Manifest/catalog refreshes reactivated superseded plugin versions or auto-updated them. |
+| **Where** | `PluginManager.cs`, `InstallationManager.cs`, `PluginManagerTests.cs` |
+| **How** | `PopulateManifest` keeps existing status when it is `Disabled` or `Superseded`; installation auto-update skips plugins marked `Superseded`. |
+| **Related** | [jellyfin#18773](https://github.com/jellyfin/jellyfin/pull/18773). |
+
+### `jellyfin_zzzzzzzz_pr18917_image_cache_headers.patch`
+
+| | |
+|---|---|
+| **Target** | `jellyfin` |
+| **What** | Fixes image HTTP cache validators: UTC whole-second `Last-Modified`/`dateImageModified`, removes the invalid `Age` header, and compares `If-Modified-Since` in UTC. |
+| **Why** | Sub-second timestamps and timezone mismatches caused missed caches or stale 304 responses; the image handler emitted an incorrect `Age` header. |
+| **Where** | `Jellyfin.Api/Controllers/ImageController.cs` |
+| **How** | Splashscreen `DateModified` uses UTC write time; response dates truncate to whole seconds UTC; `If-Modified-Since` is parsed and compared as UTC; `Age` header removed. |
+| **Related** | [jellyfin#18917](https://github.com/jellyfin/jellyfin/pull/18917). Apply after `jellyfin_zzzzzzzz_pr18048_schedules_direct_api_contract`. |
+
+### `jellyfin_zzzzzzzz_pr18957_season_regex_boundary.patch`
+
+| | |
+|---|---|
+| **Target** | `jellyfin` |
+| **What** | Prevents season detection from matching `S` followed by digits inside longer identifiers. |
+| **Why** | Embedded identifiers (for example names containing `S01` after letters/digits) were misparsed as season numbers. |
+| **Where** | `Emby.Naming/TV/SeasonPathParser.cs`, `SeasonPathParserTests.cs` |
+| **How** | Adds the negative lookbehind `(?<![A-Za-z0-9])` before the season marker `[sS]` and adds regression test cases. |
+| **Related** | [jellyfin#18957](https://github.com/jellyfin/jellyfin/pull/18957). |
+
+---
