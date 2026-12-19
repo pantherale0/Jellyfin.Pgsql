@@ -102,7 +102,7 @@ Server query patches include [`jellyfin_home_api_performance`](patches.md#jellyf
 
 ## Live TV hardening
 
-**What:** Server patches improve guide queries, published URLs, tuner lifecycle, HLS stream opening, and recovery from stalled sources. Live TV readers keep a bitrate-aware two-second reserve and resume in chunk order after short stalls. UI Next includes On Now, Guide, Channels, and DVR views. Its player treats a Live TV `ended` event as a stalled tuner and reopens the stream once instead of reporting completion, and keeps the tuner alive when the page is hidden into the back/forward cache so returning resumes the same stream.
+**What:** Server patches improve guide queries, published URLs, tuner lifecycle, HLS stream opening, and recovery from stalled sources. Shared live-stream opens have configurable connect and read-idle deadlines, silent upstream reads fail active readers, per-open stream ids isolate stale stop requests, rolling readers seek on MPEG-TS packet boundaries, the orphan sweeper leaves active consumers alone, and HLS segment waits use a configurable deadline. Administrators can change `LiveStreamOpenTimeoutMs` (default 30000 ms), `LiveStreamReadTimeoutMs` (default 15000 ms), and `LiveStreamHlsReadyTimeoutMs` (default 15000 ms) under **Live TV → Stream settings**, together with the rolling-buffer and probe options; clearing a number uses the default and `0` disables that deadline. Live TV readers keep a bitrate-aware two-second reserve and resume in chunk order after short stalls. UI Next includes On Now, Guide, Channels, and DVR views. Its player treats a Live TV `ended` event as a stalled tuner and reopens the stream once instead of reporting completion, and keeps the tuner alive when the page is hidden into the back/forward cache so returning resumes the same stream.
 
 **Where:** See the [Live TV patch group](patches.md#4-live-tv). The UI Next guide documents the client behavior and its browser playback path.
 
@@ -132,7 +132,7 @@ UI Next prefers HLS.js for HLS playback and falls back to native HLS when HLS.js
 
 **How to configure it:** Set `Pgsql_HA_ENABLED=true`. See [README HA settings](../README.md#active-standby-ha-optional) and [known issues](known-issues.md).
 
-**Failure handling:** If a demotion cleanup step fails, the service logs the failure and still attempts later independent cleanup steps. When the hosted service stops, it awaits demotion cleanup and then attempts to resign from leadership.
+**Failure handling:** If a demotion cleanup step fails, the service logs the failure and still attempts later independent cleanup steps. When the hosted service stops, it awaits demotion cleanup and then attempts to resign from leadership. Resignation and disposal are idempotent when host stop and plugin disposal overlap, so shutdown does not throw after the leadership mutex is gone. Missing live streams return 404 `StreamUnavailable` on the leader; only a demoted follower returns `LiveStreamFenced` (503). Configure sticky routing/session affinity on the Service/Ingress so a client's playback and Live TV polls stay on one replica.
 
 ## UI Next TV and accessibility behavior
 

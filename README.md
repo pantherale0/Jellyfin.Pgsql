@@ -122,7 +122,7 @@ Keep `/config` on one writer (or set `JELLYFIN_SERVER_ID` so both pods share the
 | `Pgsql_HA_HEARTBEAT_SECONDS` | `5` | Leadership connection heartbeat interval |
 | `JELLYFIN_SERVER_ID` | empty | Optional stable server GUID (`device.txt`); use the same value on every replica |
 
-When HA is enabled, point k8s **readiness** at `/health/ready` (not `/health`). In-flight TCP streams still drop; HLS VOD/remux can resume from the next segment request; Live TV returns `LiveStreamFenced` (503) and the client should restart playback.
+When HA is enabled, point k8s **readiness** at `/health/ready` (not `/health`). In-flight TCP streams still drop; HLS VOD/remux can resume from the next segment request. On Live TV failover, missing streams return 404 `StreamUnavailable` on the active leader, while a demoted follower returns `LiveStreamFenced` (503) so clients restart playback. Configure sticky routing/session affinity on the Service/Ingress (for example `sessionAffinity: ClientIP` or cookie affinity) so a client's playback, HLS, and Live TV requests stay on one ready replica.
 
 Every response carries `X-Jellyfin-Ha-Role` (`single`, `leader` or `standby`) and `X-Jellyfin-Leader-Epoch`; both are listed in `Access-Control-Expose-Headers` for cross-origin requests. If a reverse proxy rewrites CORS headers, keep them exposed so a separately hosted UI Next can read them. Administrators can see the role, epoch, instance host name, leader-since time and heartbeat in `GET /Pgsql/Stats`, and in the UI Next admin top bar and Overview "High availability" card. Without readable headers the card falls back to stats and says so.
 

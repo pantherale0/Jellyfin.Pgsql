@@ -119,13 +119,6 @@ export function transcodingSections(type: string): TranscodingSection[] {
         toggle('EnableSegmentDeletion', 'Delete old segments', 'Removes segments the client has already downloaded.'),
         amount('SegmentKeepSeconds', t('Keep segments for'), 10, 3600, 1, { unit: 'seconds' }),
     ] });
-    sections.push({ title: t('Live TV streams'), note: t('Leave a number empty to use the server default.'), fields: [
-        amount('LiveStreamKeepSeconds', t('Rewind buffer'), 0, 3600, 1, { unit: 'seconds', note: t('0 disables the rolling buffer and records into one growing file.') }),
-        amount('LiveStreamProbeDelayMs', t('Probe delay'), 0, 30000, 100, { unit: 'ms', nullable: true, note: t('Default 500 ms.') }),
-        amount('LiveStreamAnalyzeDurationMs', t('Analyze duration'), 0, 30000, 100, { unit: 'ms', nullable: true, note: t('Default 3000 ms. Raise if stream details are missing.') }),
-        { key: 'LiveStreamProbeSize', label: t('Probe size'), kind: 'text', note: t('For example 10M. Empty uses the global FFmpeg probe size.') },
-        amount('LiveStreamOpenTimeoutMs', t('Open timeout'), 0, 120000, 1000, { unit: 'ms', nullable: true, note: t('Default 15000 ms for shared M3U streams; 0 disables the deadline.') }),
-    ] });
     return sections;
 }
 

@@ -12,6 +12,7 @@ registerHooks({
 });
 
 const t = await import('../src/admin/transcoding-settings.ts');
+const liveSettings = await import('../src/admin/livetv-settings.ts');
 const settings = await import('../src/admin/server-settings.ts');
 const { createAdminApi } = await import('../src/admin/admin-api.ts');
 const source = path => readSource(new URL(`../src/${path}`, import.meta.url), 'utf8');
@@ -42,10 +43,26 @@ test('MISS-29: every Jellyfin Web transcoding option and the fork options are ed
         'MaxMuxingQueueSize', 'PreferSystemNativeHwDecoder', 'QsvDevice', 'SegmentKeepSeconds', 'ThrottleDelaySeconds', 'TonemappingAlgorithm', 'TonemappingDesat',
         'TonemappingMode', 'TonemappingParam', 'TonemappingPeak', 'TonemappingRange', 'TranscodingTempPath', 'VaapiDevice', 'VppTonemappingBrightness', 'VppTonemappingContrast',
     ];
-    const fork = [ 'EnableTranscodeCodecFallback', 'EnableParallelCodecRace', 'LiveStreamKeepSeconds', 'LiveStreamProbeDelayMs', 'LiveStreamAnalyzeDurationMs', 'LiveStreamProbeSize', 'LiveStreamOpenTimeoutMs' ];
+    const fork = [ 'EnableTranscodeCodecFallback', 'EnableParallelCodecRace' ];
     const all = t.ALL_TRANSCODING_FIELDS.map(field => field.key);
     for (const key of [ ...classic, ...fork ]) assert.ok(all.includes(key), `${key} is editable`);
     assert.equal(new Set(all).size, all.length, 'no duplicate fields');
+    for (const key of [ 'LiveStreamKeepSeconds', 'LiveStreamProbeDelayMs', 'LiveStreamAnalyzeDurationMs', 'LiveStreamProbeSize', 'LiveStreamOpenTimeoutMs', 'LiveStreamReadTimeoutMs', 'LiveStreamHlsReadyTimeoutMs' ]) {
+        assert.ok(!all.includes(key), `${key} lives under Live TV, not Transcoding`);
+    }
+});
+
+test('Live TV stream settings live under Admin Live TV → Stream settings', () => {
+    assert.deepEqual(liveSettings.LIVE_TV_STREAM_FIELDS.map(field => field.key), [
+        'LiveStreamKeepSeconds', 'LiveStreamProbeDelayMs', 'LiveStreamAnalyzeDurationMs', 'LiveStreamProbeSize',
+        'LiveStreamOpenTimeoutMs', 'LiveStreamReadTimeoutMs', 'LiveStreamHlsReadyTimeoutMs'
+    ]);
+    assert.ok(!t.transcodingSections('none').some(section => section.title === 'Live TV streams'));
+    const page = source('admin/pages/admin-livetv.tsx');
+    assert.match(page, /'Stream settings'/);
+    assert.match(page, /tab === 'Stream settings' && <ConfigSection api=\{api\} path=\{ENCODING_CONFIG_PATH\}/);
+    assert.match(page, /fields=\{LIVE_TV_STREAM_FIELDS\}/);
+    assert.match(page, /tab !== 'Stream settings'/);
 });
 
 test('MISS-29: fields follow the selected acceleration type like Jellyfin Web', () => {
@@ -68,12 +85,19 @@ test('MISS-29: fields follow the selected acceleration type like Jellyfin Web', 
 });
 
 test('MISS-29: number fields enforce Jellyfin Web bounds; live stream defaults can be cleared', () => {
-    const field = key => t.ALL_TRANSCODING_FIELDS.find(entry => entry.key === key);
+    const field = key => [ ...t.ALL_TRANSCODING_FIELDS, ...liveSettings.LIVE_TV_STREAM_FIELDS ].find(entry => entry.key === key);
     assert.match(settings.parseInput(field('H264Crf'), '52').error, /at most 51/);
     assert.match(settings.parseInput(field('ThrottleDelaySeconds'), '5').error, /at least 10/);
     assert.deepEqual(settings.parseInput(field('DownMixAudioBoost'), '1.5'), { value: 1.5 });
     assert.match(settings.parseInput(field('VppTonemappingContrast'), '2.5').error, /at most 2/);
     assert.deepEqual(settings.parseInput(field('LiveStreamProbeDelayMs'), ''), { value: null });
+    assert.deepEqual(settings.parseInput(field('LiveStreamReadTimeoutMs'), ''), { value: null });
+    assert.deepEqual(settings.parseInput(field('LiveStreamHlsReadyTimeoutMs'), ''), { value: null });
+    assert.deepEqual(settings.parseInput(field('LiveStreamReadTimeoutMs'), '15000'), { value: 15000 });
+    assert.deepEqual(settings.parseInput(field('LiveStreamHlsReadyTimeoutMs'), '15000'), { value: 15000 });
+    assert.match(settings.parseInput(field('LiveStreamOpenTimeoutMs'), '120001').error, /at most 120000/);
+    assert.match(settings.parseInput(field('LiveStreamReadTimeoutMs'), '-1').error, /at least 0/);
+    assert.match(settings.parseInput(field('LiveStreamHlsReadyTimeoutMs'), '120001').error, /at most 120000/);
     assert.deepEqual(settings.parseInput(field('LiveStreamProbeSize'), ''), { value: '' }, 'empty probe size means the global FFmpeg value, not the default');
     assert.deepEqual(settings.parseInput(field('EncodingThreadCount'), '-1'), { value: -1 });
 });
@@ -111,6 +135,14 @@ test('MISS-29: validation blocks contradictory or incomplete hardware settings',
     assert.match(t.validateTranscoding({ EnableTranscodeCodecFallback: false, EnableParallelCodecRace: true }), /codec fallback/);
     assert.match(t.validateTranscoding({ HardwareAccelerationType: 'vaapi', VaapiDevice: ' ' }), /device path/);
     assert.equal(t.validateTranscoding({ HardwareAccelerationType: 'vaapi', VaapiDevice: '/dev/dri/renderD128' }), '');
+});
+
+test('live stream timeout settings save changed values and clear to server defaults', () => {
+    const saved = { LiveStreamOpenTimeoutMs: 30000, LiveStreamReadTimeoutMs: 15000, LiveStreamHlsReadyTimeoutMs: 15000 };
+    const draft = { ...saved, LiveStreamOpenTimeoutMs: 45000, LiveStreamReadTimeoutMs: null, LiveStreamHlsReadyTimeoutMs: 0 };
+    assert.deepEqual(settings.changedFields(liveSettings.LIVE_TV_STREAM_FIELDS, saved, draft), { LiveStreamOpenTimeoutMs: 45000, LiveStreamReadTimeoutMs: null, LiveStreamHlsReadyTimeoutMs: 0 });
+    assert.deepEqual(settings.changedFields(liveSettings.LIVE_TV_STREAM_FIELDS, saved, saved), {});
+    assert.deepEqual(t.encodingPatch({ HardwareAccelerationType: 'none', ...saved }, { HardwareAccelerationType: 'none', ...draft }), {}, 'timeouts are not part of the transcoding patch');
 });
 
 test('MISS-29: saving merges onto a fresh encoding document and keeps fields the form does not show', async () => {

@@ -1,10 +1,5 @@
-# Applies after jellyfin_z_transcode_codec_fallback.patch,
-# jellyfin_zzz_playback_errors.patch, jellyfin_zzzzz_device_playback_options.patch,
-# and jellyfin_zzzzzz_media_resource_security.patch.
-# Keep all HLS timing and lifecycle fixes in this final server patch.
-
 diff --git a/Jellyfin.Api/Controllers/DynamicHlsController.cs b/Jellyfin.Api/Controllers/DynamicHlsController.cs
-index 57da48f62e..34e305febe 100644
+index 57da48f62e..9e263fc96f 100644
 --- a/Jellyfin.Api/Controllers/DynamicHlsController.cs
 +++ b/Jellyfin.Api/Controllers/DynamicHlsController.cs
 @@ -1,6 +1,7 @@
@@ -94,7 +89,7 @@ index 57da48f62e..34e305febe 100644
          }
      }
  
-@@ -2236,90 +2249,93 @@ public class DynamicHlsController : BaseJellyfinApiController
+@@ -2236,90 +2249,97 @@ public class DynamicHlsController : BaseJellyfinApiController
          TranscodingJob? transcodingJob,
          CancellationToken cancellationToken)
      {
@@ -103,6 +98,7 @@ index 57da48f62e..34e305febe 100644
 +        using var waitCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, HttpContext.RequestAborted);
 +        var waitToken = waitCancellation.Token;
 +        var waitStarted = Stopwatch.GetTimestamp();
++        var readyTimeoutMs = Math.Max(0, state.EffectiveEncodingOptions.LiveStreamHlsReadyTimeoutMs ?? 15000);
 +        try
          {
 -            if (transcodingJob is not null && transcodingJob.HasExited)
@@ -170,9 +166,12 @@ index 57da48f62e..34e305febe 100644
  
 -                await Task.Delay(100, cancellationToken).ConfigureAwait(false);
 -            }
-+                if (Stopwatch.GetElapsedTime(waitStarted) >= TimeSpan.FromSeconds(30))
++                if (readyTimeoutMs > 0 && Stopwatch.GetElapsedTime(waitStarted) >= TimeSpan.FromMilliseconds(readyTimeoutMs))
 +                {
-+                    _logger.LogWarning("Timed out waiting for HLS segment {SegmentPath}", segmentPath);
++                    _logger.LogWarning(
++                        "Timed out after {ReadyTimeoutMs}ms waiting for HLS segment {SegmentPath}",
++                        readyTimeoutMs,
++                        segmentPath);
 +                    throw new PlaybackFailedException(PlaybackErrorCode.StreamUnavailable);
 +                }
  
@@ -242,7 +241,7 @@ index 57da48f62e..34e305febe 100644
      }
  
      private int? GetCurrentTranscodingIndex(string playlist, string segmentExtension)
-@@ -2338,11 +2354,47 @@ public class DynamicHlsController : BaseJellyfinApiController
+@@ -2338,11 +2358,47 @@ public class DynamicHlsController : BaseJellyfinApiController
              return null;
          }
  
@@ -292,7 +291,7 @@ index 57da48f62e..34e305febe 100644
      }
  
      private static FileSystemMetadata? GetLastTranscodingFile(string playlist, string segmentExtension, IFileSystem fileSystem)
-@@ -2353,8 +2405,10 @@ public class DynamicHlsController : BaseJellyfinApiController
+@@ -2353,8 +2409,10 @@ public class DynamicHlsController : BaseJellyfinApiController
  
          try
          {
@@ -303,7 +302,7 @@ index 57da48f62e..34e305febe 100644
                  .MaxBy(fileSystem.GetLastWriteTimeUtc);
          }
          catch (IOException)
-@@ -2363,6 +2417,26 @@ public class DynamicHlsController : BaseJellyfinApiController
+@@ -2363,6 +2421,26 @@ public class DynamicHlsController : BaseJellyfinApiController
          }
      }
  
@@ -888,10 +887,10 @@ index c970fd8a61..5bbbb990b7 100644
          return false;
 diff --git a/tests/Jellyfin.Api.Tests/Controllers/HlsSegmentReadinessTests.cs b/tests/Jellyfin.Api.Tests/Controllers/HlsSegmentReadinessTests.cs
 new file mode 100644
-index 0000000000..c3019248bf
+index 0000000000..7c254fb947
 --- /dev/null
 +++ b/tests/Jellyfin.Api.Tests/Controllers/HlsSegmentReadinessTests.cs
-@@ -0,0 +1,205 @@
+@@ -0,0 +1,206 @@
 +using System;
 +using System.Collections.Generic;
 +using System.IO;
@@ -1029,7 +1028,8 @@ index 0000000000..c3019248bf
 +    public async Task StalledSegmentWait_TimesOutAndReleasesTheActiveRequest()
 +    {
 +        using var job = new TranscodingJob(NullLogger<TranscodingJob>.Instance) { ActiveRequestCount = 1 };
-+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(35));
++        _state.EffectiveEncodingOptions.LiveStreamHlsReadyTimeoutMs = 200;
++        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(5));
 +
 +        var error = await Assert.ThrowsAsync<PlaybackFailedException>(() => GetSegment(job, cancellation.Token));
 +

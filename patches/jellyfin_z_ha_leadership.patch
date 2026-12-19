@@ -366,7 +366,7 @@ index 4ec2c9c786..8bda08bc01 100644
          ScheduledTasks = ScheduledTasks.Concat(list).ToArray();
      }
 diff --git a/Emby.Server.Implementations/Session/SessionManager.cs b/Emby.Server.Implementations/Session/SessionManager.cs
-index cda4be664c..8ee163a99b 100644
+index f1006f6a1f..0cea939136 100644
 --- a/Emby.Server.Implementations/Session/SessionManager.cs
 +++ b/Emby.Server.Implementations/Session/SessionManager.cs
 @@ -60,6 +60,7 @@ namespace Emby.Server.Implementations.Session
@@ -403,7 +403,7 @@ index cda4be664c..8ee163a99b 100644
          }
  
          /// <summary>
-@@ -1005,6 +1009,12 @@ namespace Emby.Server.Implementations.Session
+@@ -1012,6 +1016,12 @@ namespace Emby.Server.Implementations.Session
          {
              var data = _userDataManager.GetUserData(user, item);
  
@@ -416,7 +416,7 @@ index cda4be664c..8ee163a99b 100644
              data.PlayCount++;
  
              // Re-watching a played item only counts once a progress or stop report gets past the resume threshold,
-@@ -1176,7 +1186,7 @@ namespace Emby.Server.Implementations.Session
+@@ -1183,7 +1193,7 @@ namespace Emby.Server.Implementations.Session
                  if (!forcePersist && positionTicks.HasValue
                      && !ShouldPersistPlaybackProgress(user.Id, item.Id, positionTicks.Value))
                  {
@@ -425,7 +425,7 @@ index cda4be664c..8ee163a99b 100644
                  }
                  else
                  {
-@@ -1193,6 +1203,7 @@ namespace Emby.Server.Implementations.Session
+@@ -1200,6 +1210,7 @@ namespace Emby.Server.Implementations.Session
                      if (positionTicks.HasValue)
                      {
                          _lastProgressPersist[(user.Id, item.Id)] = (DateTime.UtcNow, positionTicks.Value);
@@ -433,7 +433,7 @@ index cda4be664c..8ee163a99b 100644
                      }
                  }
              }
-@@ -2845,6 +2856,29 @@ namespace Emby.Server.Implementations.Session
+@@ -2852,6 +2863,29 @@ namespace Emby.Server.Implementations.Session
                  _logger.LogError(ex, "Error sending server shutdown notifications");
              }
  
@@ -464,7 +464,7 @@ index cda4be664c..8ee163a99b 100644
              foreach (var session in _activeConnections.Values)
              {
 diff --git a/Jellyfin.Api/Controllers/LiveTvController.cs b/Jellyfin.Api/Controllers/LiveTvController.cs
-index be1691d1bd..80e7644a92 100644
+index be1691d1bd..fe1a86a8c6 100644
 --- a/Jellyfin.Api/Controllers/LiveTvController.cs
 +++ b/Jellyfin.Api/Controllers/LiveTvController.cs
 @@ -1148,6 +1148,7 @@ public class LiveTvController : BaseJellyfinApiController
@@ -480,12 +480,12 @@ index be1691d1bd..80e7644a92 100644
          if (liveStreamInfo is null)
          {
 -            return NotFound();
-+            throw new LiveStreamFencedException();
++            throw StreamingHelpers.CreateMissingLiveStreamException(HttpContext);
          }
  
          var liveStream = new ProgressiveFileStream(liveStreamInfo.GetStream());
 diff --git a/Jellyfin.Api/Controllers/VideosController.cs b/Jellyfin.Api/Controllers/VideosController.cs
-index 1f6569c2ef..f700c45fe6 100644
+index 1f6569c2ef..f7cebfa493 100644
 --- a/Jellyfin.Api/Controllers/VideosController.cs
 +++ b/Jellyfin.Api/Controllers/VideosController.cs
 @@ -457,7 +457,7 @@ public class VideosController : BaseJellyfinApiController
@@ -493,15 +493,56 @@ index 1f6569c2ef..f700c45fe6 100644
              if (liveStreamInfo is null)
              {
 -                return NotFound();
-+                throw new LiveStreamFencedException();
++                throw StreamingHelpers.CreateMissingLiveStreamException(HttpContext);
              }
  
              var liveStream = new ProgressiveFileStream(liveStreamInfo.GetStream());
 diff --git a/Jellyfin.Api/Helpers/StreamingHelpers.cs b/Jellyfin.Api/Helpers/StreamingHelpers.cs
-index 60c5bb2ef6..4f79c252c9 100644
+index 60c5bb2ef6..529900a8a1 100644
 --- a/Jellyfin.Api/Helpers/StreamingHelpers.cs
 +++ b/Jellyfin.Api/Helpers/StreamingHelpers.cs
-@@ -144,13 +144,11 @@ public static class StreamingHelpers
+@@ -10,6 +10,7 @@ using Jellyfin.Data.Enums;
+ using Jellyfin.Extensions;
+ using MediaBrowser.Common.Configuration;
+ using MediaBrowser.Common.Extensions;
++using MediaBrowser.Controller;
+ using MediaBrowser.Controller.Configuration;
+ using MediaBrowser.Controller.Entities;
+ using MediaBrowser.Controller.Library;
+@@ -18,6 +19,7 @@ using MediaBrowser.Controller.Streaming;
+ using MediaBrowser.Model.Dlna;
+ using MediaBrowser.Model.Dto;
+ using Microsoft.AspNetCore.Http;
++using Microsoft.Extensions.DependencyInjection;
+ using Microsoft.Net.Http.Headers;
+ 
+ namespace Jellyfin.Api.Helpers;
+@@ -27,6 +29,24 @@ namespace Jellyfin.Api.Helpers;
+ /// </summary>
+ public static class StreamingHelpers
+ {
++    /// <summary>
++    /// Creates the playback exception for a live stream that is no longer open on this instance.
++    /// A missing stream is normally stale (404 StreamUnavailable); only a demoted HA follower
++    /// reports LiveStreamFenced so clients return to the active leader.
++    /// </summary>
++    /// <param name="httpContext">The current HTTP context.</param>
++    /// <returns>The exception to throw.</returns>
++    public static Exception CreateMissingLiveStreamException(HttpContext httpContext)
++    {
++        var leadership = httpContext.RequestServices.GetService<IInstanceLeadership>();
++        if (leadership is { IsHaEnabled: true, IsLeader: false })
++        {
++            return new LiveStreamFencedException();
++        }
++
++        return new PlaybackFailedException(PlaybackErrorCode.StreamUnavailable);
++    }
++
+     /// <summary>
+     /// Gets the current streaming state.
+     /// </summary>
+@@ -144,13 +164,12 @@ public static class StreamingHelpers
              mediaSource = liveStreamInfo.Item1;
              state.DirectStreamProvider = liveStreamInfo.Item2;
  
@@ -509,12 +550,13 @@ index 60c5bb2ef6..4f79c252c9 100644
 -            // polling the HLS playlist (e.g. live.m3u8) after the stream was disposed because its
 -            // consumer count dropped to zero. GetLiveStreamWithDirectStreamProvider returns a null
 -            // MediaSource in that case, so return 404 instead of dereferencing it below.
-+            // The requested live stream is no longer open on this process (failover, or the consumer
-+            // count dropped to zero). Return LiveStreamFenced (503) so the client restarts playback.
++            // The requested live stream is no longer open on this process. Return a normal
++            // StreamUnavailable (404) for stale/closed streams; use LiveStreamFenced (503) only
++            // when this process is a demoted HA follower.
              if (mediaSource is null)
              {
 -                throw new ResourceNotFoundException($"The live stream with id {streamingRequest.LiveStreamId} could not be found or is no longer available.");
-+                throw new LiveStreamFencedException();
++                throw CreateMissingLiveStreamException(httpContext);
              }
  
              // Cap the max bitrate when it is too high. This is usually due to ffmpeg is unable to probe the source liveTV streams' bitrate.

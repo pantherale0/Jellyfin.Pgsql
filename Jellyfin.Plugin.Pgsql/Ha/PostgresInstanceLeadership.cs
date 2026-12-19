@@ -16,12 +16,15 @@ internal sealed class PostgresInstanceLeadership : IInstanceLeadership, IAsyncDi
     private readonly ILogger<PostgresInstanceLeadership> _logger;
     private readonly HaOptions _options;
     private readonly string _connectionString;
+#pragma warning disable CA2213 // SemaphoreSlim owns no OS handle unless AvailableWaitHandle is used; keep it alive for concurrent shutdown calls.
     private readonly SemaphoreSlim _mutex = new(1, 1);
+#pragma warning restore CA2213
 
     private NpgsqlConnection? _connection;
     private bool _isLeader;
     private long _epoch;
     private long _leaderSinceTicks;
+    private int _disposed;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="PostgresInstanceLeadership"/> class.
@@ -65,9 +68,19 @@ internal sealed class PostgresInstanceLeadership : IInstanceLeadership, IAsyncDi
     /// <returns>A <see cref="Task"/> representing the asynchronous operation.</returns>
     public async Task TickAsync(CancellationToken cancellationToken)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
         await _mutex.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return;
+            }
+
             if (_isLeader)
             {
                 if (await HeartbeatAsync(cancellationToken).ConfigureAwait(false))
@@ -103,10 +116,18 @@ internal sealed class PostgresInstanceLeadership : IInstanceLeadership, IAsyncDi
     /// <returns>A <see cref="Task"/> representing the asynchronous operation.</returns>
     public async Task ResignAsync()
     {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
         await _mutex.WaitAsync().ConfigureAwait(false);
         try
         {
-            await ResignLockedAsync().ConfigureAwait(false);
+            if (Volatile.Read(ref _disposed) == 0)
+            {
+                await ResignLockedAsync().ConfigureAwait(false);
+            }
         }
         finally
         {
@@ -117,8 +138,23 @@ internal sealed class PostgresInstanceLeadership : IInstanceLeadership, IAsyncDi
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
     {
-        await ResignAsync().ConfigureAwait(false);
-        _mutex.Dispose();
+        // Disposal can race hosted-service StopAsync or be invoked twice by the plugin lifetime.
+        // Run the final resignation once and keep the mutex usable for any already-waiting caller
+        // so shutdown never throws ObjectDisposedException.
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        await _mutex.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            await ResignLockedAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _mutex.Release();
+        }
     }
 
     private async Task<bool> TryAcquireLockedAsync(CancellationToken cancellationToken)

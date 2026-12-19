@@ -80,7 +80,7 @@ index 0ebfe3ae71..2b7df3e41e 100644
      }
  }
 diff --git a/Emby.Server.Implementations/Library/MediaSourceManager.cs b/Emby.Server.Implementations/Library/MediaSourceManager.cs
-index e9bba05839..0ca08536f2 100644
+index e9bba05839..7c62186676 100644
 --- a/Emby.Server.Implementations/Library/MediaSourceManager.cs
 +++ b/Emby.Server.Implementations/Library/MediaSourceManager.cs
 @@ -6,6 +6,7 @@ using System;
@@ -164,14 +164,14 @@ index e9bba05839..0ca08536f2 100644
 +                            sharedWithoutOpen = true;
 +                        }
 +                    }
- 
--                var currentLiveStreams = _openStreams.Values.ToList();
++
 +                    if (!sharedWithoutOpen)
 +                    {
 +                        currentLiveStreams = _openStreams.Values.ToList();
 +                    }
 +                }
-+
+ 
+-                var currentLiveStreams = _openStreams.Values.ToList();
 +                if (!sharedWithoutOpen)
 +                {
 +                    // Network Open stays outside the global lock (jellyfin#17319) but inside the keyed lock.
@@ -332,14 +332,14 @@ index e9bba05839..0ca08536f2 100644
 +        {
 +            return Uri.TryCreate(path, UriKind.Absolute, out var uri) ? uri.Host : null;
 +        }
-+
+ 
+-            if (!request.UserId.IsEmpty())
 +        private static bool IsLiveStreamFilesPath(string path)
 +        {
 +            return path is not null
 +                && path.Contains("/LiveTv/LiveStreamFiles/", StringComparison.OrdinalIgnoreCase);
 +        }
- 
--            if (!request.UserId.IsEmpty())
++
 +        /// <summary>
 +        /// Live TV open tokens are <c>itemType_itemId_mediaSourceId</c>; mediaSourceId becomes OriginalStreamId.
 +        /// </summary>
@@ -475,7 +475,7 @@ index e9bba05839..0ca08536f2 100644
  
                      _logger.LogInformation("Live stream {0} consumer count is now {1}", liveStream.OriginalStreamId, liveStream.ConsumerCount);
  
-@@ -1022,11 +1146,17 @@ namespace Emby.Server.Implementations.Library
+@@ -1022,11 +1146,42 @@ namespace Emby.Server.Implementations.Library
  
                          _logger.LogInformation("Closing live stream {0}", id);
  
@@ -492,10 +492,35 @@ index e9bba05839..0ca08536f2 100644
 +                await streamToClose.Close().ConfigureAwait(false);
 +                _logger.LogInformation("Live stream {0} closed successfully", id);
 +            }
++        }
++
++        /// <inheritdoc />
++        public async Task<bool> TryCloseOrphanedLiveStreamAsync(string id, DateTime openedBeforeUtc)
++        {
++            ArgumentException.ThrowIfNullOrEmpty(id);
++
++            ILiveStream streamToClose = null;
++
++            using (await _liveStreamLocker.LockAsync().ConfigureAwait(false))
++            {
++                if (!_openStreams.TryGetValue(id, out ILiveStream liveStream)
++                    || liveStream.ConsumerCount > 0
++                    || liveStream.DateOpened > openedBeforeUtc)
++                {
++                    return false;
++                }
++
++                _openStreams.TryRemove(id, out _);
++                streamToClose = liveStream;
++            }
++
++            await streamToClose.Close().ConfigureAwait(false);
++            _logger.LogInformation("Closed orphaned live stream {LiveStreamId}", id);
++            return true;
          }
  
          private (IMediaSourceProvider MediaSourceProvider, string KeyId) GetProvider(string key)
-@@ -1064,6 +1194,7 @@ namespace Emby.Server.Implementations.Library
+@@ -1064,6 +1219,7 @@ namespace Emby.Server.Implementations.Library
                  }
  
                  _liveStreamLocker.Dispose();
@@ -504,7 +529,7 @@ index e9bba05839..0ca08536f2 100644
          }
      }
 diff --git a/Emby.Server.Implementations/Session/SessionManager.cs b/Emby.Server.Implementations/Session/SessionManager.cs
-index dd71f843e8..0c3b172be3 100644
+index dd71f843e8..68e012d47e 100644
 --- a/Emby.Server.Implementations/Session/SessionManager.cs
 +++ b/Emby.Server.Implementations/Session/SessionManager.cs
 @@ -317,10 +317,56 @@ namespace Emby.Server.Implementations.Session
@@ -582,7 +607,7 @@ index dd71f843e8..0c3b172be3 100644
          }
  
          private void StopIdleCheckTimer()
-@@ -671,46 +712,123 @@ namespace Emby.Server.Implementations.Session
+@@ -671,46 +712,130 @@ namespace Emby.Server.Implementations.Session
              {
                  StopIdleCheckTimer();
              }
@@ -684,6 +709,7 @@ index dd71f843e8..0c3b172be3 100644
 +            }
 +
 +            var now = DateTime.UtcNow;
++            var openedBeforeUtc = now.AddMinutes(-orphanGraceMinutes);
 +            foreach (var stream in openStreams)
 +            {
 +                var liveStreamId = stream.MediaSource?.LiveStreamId;
@@ -707,17 +733,23 @@ index dd71f843e8..0c3b172be3 100644
 +                    continue;
 +                }
 +
-+                _logger.LogInformation(
-+                    "Closing orphaned live stream Reason={Reason} LiveStreamId={LiveStreamId} OriginalStreamId={OriginalStreamId} ConsumerCount={ConsumerCount} AgeMinutes={AgeMinutes}",
-+                    "Orphan",
-+                    liveStreamId,
-+                    stream.OriginalStreamId,
-+                    stream.ConsumerCount,
-+                    (now - stream.DateOpened).TotalMinutes);
++                if (stream.ConsumerCount > 0)
++                {
++                    continue;
++                }
 +
 +                try
 +                {
-+                    await _mediaSourceManager.CloseLiveStream(liveStreamId).ConfigureAwait(false);
++                    if (await _mediaSourceManager.TryCloseOrphanedLiveStreamAsync(liveStreamId, openedBeforeUtc).ConfigureAwait(false))
++                    {
++                        _logger.LogInformation(
++                            "Closing orphaned live stream Reason={Reason} LiveStreamId={LiveStreamId} OriginalStreamId={OriginalStreamId} ConsumerCount={ConsumerCount} AgeMinutes={AgeMinutes}",
++                            "Orphan",
++                            liveStreamId,
++                            stream.OriginalStreamId,
++                            stream.ConsumerCount,
++                            (now - stream.DateOpened).TotalMinutes);
++                    }
 +                }
 +                catch (Exception ex)
 +                {
@@ -729,7 +761,7 @@ index dd71f843e8..0c3b172be3 100644
          private BaseItem GetNowPlayingItem(SessionInfo session, Guid itemId)
          {
              if (session is null)
-@@ -1079,6 +1197,10 @@ namespace Emby.Server.Implementations.Session
+@@ -1079,6 +1204,10 @@ namespace Emby.Server.Implementations.Session
                  {
                      await CloseLiveStreamIfNeededAsync(info.LiveStreamId, session.Id).ConfigureAwait(false);
                  }
@@ -740,7 +772,7 @@ index dd71f843e8..0c3b172be3 100644
  
                  throw new ArgumentOutOfRangeException(nameof(info), "The PlaybackStopInfo's PositionTicks was negative.");
              }
-@@ -1152,6 +1274,10 @@ namespace Emby.Server.Implementations.Session
+@@ -1152,6 +1281,10 @@ namespace Emby.Server.Implementations.Session
              {
                  await CloseLiveStreamIfNeededAsync(info.LiveStreamId, session.Id).ConfigureAwait(false);
              }
@@ -904,7 +936,7 @@ index bf64aca0f0..b247dd61a7 100644
  
          Task Close();
 diff --git a/MediaBrowser.Controller/Library/IMediaSourceManager.cs b/MediaBrowser.Controller/Library/IMediaSourceManager.cs
-index 2b6781a197..9464ee3cdc 100644
+index 2b6781a197..85827606b1 100644
 --- a/MediaBrowser.Controller/Library/IMediaSourceManager.cs
 +++ b/MediaBrowser.Controller/Library/IMediaSourceManager.cs
 @@ -117,6 +117,12 @@ namespace MediaBrowser.Controller.Library
@@ -920,6 +952,22 @@ index 2b6781a197..9464ee3cdc 100644
          /// <summary>
          /// Gets the media sources for an active recording.
          /// </summary>
+@@ -132,6 +138,15 @@ namespace MediaBrowser.Controller.Library
+         /// <returns>Task.</returns>
+         Task CloseLiveStream(string id);
+ 
++        /// <summary>
++        /// Atomically removes and closes an open live stream when it has no active consumers
++        /// and was opened at or before the supplied cutoff.
++        /// </summary>
++        /// <param name="id">The live stream identifier.</param>
++        /// <param name="openedBeforeUtc">The UTC cutoff time.</param>
++        /// <returns><see langword="true"/> when the stream was closed; otherwise <see langword="false"/>.</returns>
++        Task<bool> TryCloseOrphanedLiveStreamAsync(string id, DateTime openedBeforeUtc);
++
+         Task<MediaSourceInfo> GetLiveStreamMediaInfo(string id, CancellationToken cancellationToken);
+ 
+         bool SupportsDirectStream(string path, MediaProtocol protocol);
 diff --git a/MediaBrowser.Controller/MediaEncoding/EncodingHelper.cs b/MediaBrowser.Controller/MediaEncoding/EncodingHelper.cs
 index 01784781cf..e83a529b73 100644
 --- a/MediaBrowser.Controller/MediaEncoding/EncodingHelper.cs
@@ -982,10 +1030,10 @@ index 0a7a86599d..f25b5521a0 100644
  
              if (request.MediaSource.RequiredHttpHeaders.TryGetValue("User-Agent", out var userAgent))
 diff --git a/MediaBrowser.Model/Configuration/EncodingOptions.cs b/MediaBrowser.Model/Configuration/EncodingOptions.cs
-index 4d052d8012..dfe197c631 100644
+index 4d052d8012..c120a8116f 100644
 --- a/MediaBrowser.Model/Configuration/EncodingOptions.cs
 +++ b/MediaBrowser.Model/Configuration/EncodingOptions.cs
-@@ -25,6 +25,11 @@ public class EncodingOptions
+@@ -25,6 +25,13 @@ public class EncodingOptions
          ThrottleDelaySeconds = 180;
          EnableSegmentDeletion = false;
          SegmentKeepSeconds = 720;
@@ -993,11 +1041,13 @@ index 4d052d8012..dfe197c631 100644
 +        LiveStreamProbeDelayMs = 500;
 +        LiveStreamAnalyzeDurationMs = 3000;
 +        LiveStreamProbeSize = "10M";
-+        LiveStreamOpenTimeoutMs = 15000;
++        LiveStreamOpenTimeoutMs = 30000;
++        LiveStreamReadTimeoutMs = 15000;
++        LiveStreamHlsReadyTimeoutMs = 15000;
          EncodingThreadCount = -1;
          // This is a DRM device that is almost guaranteed to be there on every intel platform,
          // plus it's the default one in ffmpeg if you don't specify anything
-@@ -125,6 +130,41 @@ public class EncodingOptions
+@@ -125,6 +132,57 @@ public class EncodingOptions
      /// </summary>
      public int SegmentKeepSeconds { get; set; }
  
@@ -1031,10 +1081,26 @@ index 4d052d8012..dfe197c631 100644
 +
 +    /// <summary>
 +    /// Gets or sets the connect / first-byte deadline in milliseconds when opening a shared HTTP live stream
-+    /// (M3U <c>SharedHttpStream</c>). When null (unset in saved config), the server default of 15000ms is used.
++    /// (M3U <c>SharedHttpStream</c>). When null (unset in saved config), the server default of 30000ms is used.
 +    /// Set to 0 to disable the extra deadline (the request cancellation token still applies).
 +    /// </summary>
 +    public int? LiveStreamOpenTimeoutMs { get; set; }
++
++    /// <summary>
++    /// Gets or sets the idle deadline in milliseconds for reads from a shared HTTP live stream.
++    /// When the upstream origin stops sending data for this long, the stream is failed so active
++    /// players receive an error instead of waiting indefinitely at the live edge.
++    /// When null (unset in saved config), the server default of 15000ms is used.
++    /// Set to 0 to disable the idle deadline.
++    /// </summary>
++    public int? LiveStreamReadTimeoutMs { get; set; }
++
++    /// <summary>
++    /// Gets or sets how long to wait in milliseconds for an HLS segment to become ready before
++    /// failing the request with StreamUnavailable. When null (unset in saved config), the server
++    /// default of 15000ms is used. Set to 0 to disable the wait deadline.
++    /// </summary>
++    public int? LiveStreamHlsReadyTimeoutMs { get; set; }
 +
      /// <summary>
      /// Gets or sets the hardware acceleration type.
@@ -1100,6 +1166,21 @@ index 394b9cf11d..1578e974ea 100644
 +            DateOpened = DateTime.UtcNow;
              return Task.CompletedTask;
          }
+ 
+diff --git a/src/Jellyfin.LiveTv/LiveTvMediaSourceProvider.cs b/src/Jellyfin.LiveTv/LiveTvMediaSourceProvider.cs
+index 40ac5ce0fd..d62e8c06ab 100644
+--- a/src/Jellyfin.LiveTv/LiveTvMediaSourceProvider.cs
++++ b/src/Jellyfin.LiveTv/LiveTvMediaSourceProvider.cs
+@@ -300,7 +300,9 @@ namespace Jellyfin.LiveTv
+ 
+             var idPrefix = service.GetType().FullName!.GetMD5().ToString("N", CultureInfo.InvariantCulture) + "_";
+ 
+-            info.LiveStreamId = idPrefix + info.Id;
++            // Include the per-open instance id so a stale stop for a previous stream cannot close
++            // a newly opened stream that reuses the same channel media source id.
++            info.LiveStreamId = idPrefix + info.Id + "_" + liveStream.UniqueId;
+ 
+             Normalize(info, service, isVideo);
  
 diff --git a/src/Jellyfin.LiveTv/TunerHosts/BaseTunerHost.cs b/src/Jellyfin.LiveTv/TunerHosts/BaseTunerHost.cs
 index aba9627ba0..e16e1ea87b 100644
@@ -1215,7 +1296,7 @@ index 6c8cde62c9..c42577bd5c 100644
      }
  }
 diff --git a/src/Jellyfin.LiveTv/TunerHosts/LiveStream.cs b/src/Jellyfin.LiveTv/TunerHosts/LiveStream.cs
-index 70d8afc5d0..f6079cae84 100644
+index 70d8afc5d0..28fa2ef5ef 100644
 --- a/src/Jellyfin.LiveTv/TunerHosts/LiveStream.cs
 +++ b/src/Jellyfin.LiveTv/TunerHosts/LiveStream.cs
 @@ -4,12 +4,14 @@
@@ -1233,7 +1314,7 @@ index 70d8afc5d0..f6079cae84 100644
  using MediaBrowser.Model.Dto;
  using MediaBrowser.Model.IO;
  using MediaBrowser.Model.LiveTv;
-@@ -20,6 +22,12 @@ namespace Jellyfin.LiveTv.TunerHosts
+@@ -20,6 +22,14 @@ namespace Jellyfin.LiveTv.TunerHosts
      public class LiveStream : ILiveStream
      {
          private readonly IConfigurationManager _configurationManager;
@@ -1241,12 +1322,14 @@ index 70d8afc5d0..f6079cae84 100644
 +        private readonly List<string> _chunkPaths = new();
 +        private readonly bool _isRollingChunkEnabled;
 +        private readonly string _singleFilePath;
++        private Exception _streamFailure;
++        private int _streamEnded;
 +        private int _nextChunkIndex;
 +        private string _chunkDirectory = string.Empty;
  
          public LiveStream(
              MediaSourceInfo mediaSource,
-@@ -45,7 +53,9 @@ namespace Jellyfin.LiveTv.TunerHosts
+@@ -45,7 +55,9 @@ namespace Jellyfin.LiveTv.TunerHosts
              StreamHelper = streamHelper;
  
              ConsumerCount = 1;
@@ -1257,7 +1340,7 @@ index 70d8afc5d0..f6079cae84 100644
          }
  
          protected IFileSystem FileSystem { get; }
-@@ -54,9 +64,13 @@ namespace Jellyfin.LiveTv.TunerHosts
+@@ -54,9 +66,17 @@ namespace Jellyfin.LiveTv.TunerHosts
  
          protected ILogger Logger { get; }
  
@@ -1269,10 +1352,14 @@ index 70d8afc5d0..f6079cae84 100644
 +        internal string ChunkDirectory => _chunkDirectory;
 +
 +        protected bool IsRollingChunkEnabled => _isRollingChunkEnabled;
++
++        internal bool IsStreamEnded => Volatile.Read(ref _streamEnded) != 0;
++
++        internal Exception StreamFailure => Volatile.Read(ref _streamFailure);
  
          public MediaSourceInfo OriginalMediaSource { get; set; }
  
-@@ -74,9 +88,9 @@ namespace Jellyfin.LiveTv.TunerHosts
+@@ -74,9 +94,9 @@ namespace Jellyfin.LiveTv.TunerHosts
  
          public DateTime DateOpened { get; protected set; }
  
@@ -1284,7 +1371,7 @@ index 70d8afc5d0..f6079cae84 100644
          }
  
          public virtual Task Open(CancellationToken openCancellationToken)
-@@ -96,23 +110,120 @@ namespace Jellyfin.LiveTv.TunerHosts
+@@ -96,23 +116,127 @@ namespace Jellyfin.LiveTv.TunerHosts
  
          public Stream GetStream()
          {
@@ -1313,13 +1400,20 @@ index 70d8afc5d0..f6079cae84 100644
 +                    IODefaults.FileStreamBufferSize,
 +                    FileOptions.Asynchronous);
 +            }
++
++            bool seekToLiveEdge = (DateTime.UtcNow - DateOpened).TotalSeconds > 10;
++            return new RollingChunkStream(
++                _chunkPaths,
++                _chunkLock,
++                Logger,
++                seekToLiveEdge,
++                OriginalMediaSource?.Bitrate,
++                () => IsStreamEnded,
++                () => StreamFailure);
++        }
  
 -            bool seekFile = (DateTime.UtcNow - DateOpened).TotalSeconds > 10;
 -            if (seekFile)
-+            bool seekToLiveEdge = (DateTime.UtcNow - DateOpened).TotalSeconds > 10;
-+            return new RollingChunkStream(_chunkPaths, _chunkLock, Logger, seekToLiveEdge, OriginalMediaSource?.Bitrate);
-+        }
-+
 +        /// <summary>
 +        /// Opens the first chunk file for writing. Must be called before <see cref="RotateChunk"/>.
 +        /// </summary>
@@ -1415,13 +1509,23 @@ index 70d8afc5d0..f6079cae84 100644
          /// <inheritdoc />
          public void Dispose()
          {
-@@ -128,49 +239,82 @@ namespace Jellyfin.LiveTv.TunerHosts
+@@ -128,49 +252,92 @@ namespace Jellyfin.LiveTv.TunerHosts
              }
          }
  
 -        protected async Task DeleteTempFiles(string path, int retryCount = 0)
-+        protected async Task DeleteChunks(int retryCount = 0)
++        protected void MarkStreamEnded(Exception failure = null)
          {
++            if (failure is not null)
++            {
++                Interlocked.CompareExchange(ref _streamFailure, failure, null);
++            }
++
++            Interlocked.Exchange(ref _streamEnded, 1);
++        }
++
++        protected async Task DeleteChunks(int retryCount = 0)
++        {
 +            if (!_isRollingChunkEnabled)
 +            {
 +                if (retryCount == 0)
@@ -1580,10 +1684,10 @@ index 902ca76af8..39e314e902 100644
  
 diff --git a/src/Jellyfin.LiveTv/TunerHosts/RollingChunkStream.cs b/src/Jellyfin.LiveTv/TunerHosts/RollingChunkStream.cs
 new file mode 100644
-index 0000000000..ddf7e574fb
+index 0000000000..c3ee52c4b1
 --- /dev/null
 +++ b/src/Jellyfin.LiveTv/TunerHosts/RollingChunkStream.cs
-@@ -0,0 +1,326 @@
+@@ -0,0 +1,388 @@
 +#pragma warning disable CS1591
 +
 +using System;
@@ -1605,6 +1709,7 @@ index 0000000000..ddf7e574fb
 +internal sealed class RollingChunkStream : Stream
 +{
 +    private const int ReadAheadSeconds = 2;
++    private const int MpegTsPacketSize = 188;
 +    // ffprobe does not always report a bitrate for live sources.
 +    private const int DefaultLiveStreamBitrate = 8_000_000;
 +
@@ -1613,16 +1718,27 @@ index 0000000000..ddf7e574fb
 +    private readonly ILogger _logger;
 +    private readonly long _readAheadHighWaterBytes;
 +    private readonly long _readAheadLowWaterBytes;
++    private readonly Func<bool>? _isWriterEnded;
++    private readonly Func<Exception?>? _getWriterFailure;
 +    private string? _currentPath;
 +    private FileStream? _currentStream;
 +    private bool _isBuffering = true;
 +    private bool _disposed;
 +
-+    public RollingChunkStream(List<string> chunkPaths, object chunkLock, ILogger logger, bool seekToLiveEdge, int? sourceBitrate = null)
++    public RollingChunkStream(
++        List<string> chunkPaths,
++        object chunkLock,
++        ILogger logger,
++        bool seekToLiveEdge,
++        int? sourceBitrate = null,
++        Func<bool>? isWriterEnded = null,
++        Func<Exception?>? getWriterFailure = null)
 +    {
 +        _chunkPaths = chunkPaths;
 +        _lock = chunkLock;
 +        _logger = logger;
++        _isWriterEnded = isWriterEnded;
++        _getWriterFailure = getWriterFailure;
 +        _readAheadHighWaterBytes = GetReadAheadBufferBytes(sourceBitrate);
 +        _readAheadLowWaterBytes = _readAheadHighWaterBytes / 2;
 +
@@ -1670,8 +1786,14 @@ index 0000000000..ddf7e574fb
 +
 +    public override int Read(Span<byte> buffer)
 +    {
-+        if (buffer.IsEmpty || !HasReadAhead())
++        if (buffer.IsEmpty)
 +        {
++            return 0;
++        }
++
++        if (!HasReadAhead())
++        {
++            ThrowIfWriterEnded();
 +            return 0;
 +        }
 +
@@ -1686,9 +1808,14 @@ index 0000000000..ddf7e574fb
 +
 +        if (TryAdvanceChunk() && _currentStream is not null)
 +        {
-+            return _currentStream.Read(buffer);
++            int read = _currentStream.Read(buffer);
++            if (read > 0)
++            {
++                return read;
++            }
 +        }
 +
++        ThrowIfWriterEnded();
 +        return 0;
 +    }
 +
@@ -1697,8 +1824,14 @@ index 0000000000..ddf7e574fb
 +
 +    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
 +    {
-+        if (buffer.IsEmpty || !HasReadAhead())
++        if (buffer.IsEmpty)
 +        {
++            return 0;
++        }
++
++        if (!HasReadAhead())
++        {
++            ThrowIfWriterEnded();
 +            return 0;
 +        }
 +
@@ -1713,9 +1846,14 @@ index 0000000000..ddf7e574fb
 +
 +        if (TryAdvanceChunk() && _currentStream is not null)
 +        {
-+            return await _currentStream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
++            int read = await _currentStream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
++            if (read > 0)
++            {
++                return read;
++            }
 +        }
 +
++        ThrowIfWriterEnded();
 +        return 0;
 +    }
 +
@@ -1767,17 +1905,43 @@ index 0000000000..ddf7e574fb
 +        }
 +    }
 +
++    private bool IsWriterEnded => _isWriterEnded?.Invoke() ?? false;
++
 +    private bool HasReadAhead()
 +    {
 +        long requiredBytes = _isBuffering ? _readAheadHighWaterBytes : _readAheadLowWaterBytes;
-+        if (GetBufferedBytes(requiredBytes) < requiredBytes)
++        long bufferedBytes = GetBufferedBytes(requiredBytes);
++        if (bufferedBytes < requiredBytes)
 +        {
++            if (IsWriterEnded && bufferedBytes > 0)
++            {
++                // The writer has finished; let readers drain the remaining buffered tail.
++                _isBuffering = false;
++                return true;
++            }
++
 +            _isBuffering = true;
 +            return false;
 +        }
 +
 +        _isBuffering = false;
 +        return true;
++    }
++
++    private void ThrowIfWriterEnded()
++    {
++        if (!IsWriterEnded)
++        {
++            return;
++        }
++
++        Exception? failure = _getWriterFailure?.Invoke();
++        if (failure is null)
++        {
++            throw new EndOfStreamException("Live stream ended and no more data is available.");
++        }
++
++        throw new IOException($"Live stream ended: {failure.Message}", failure);
 +    }
 +
 +    private long GetBufferedBytes(long stopAtBytes)
@@ -1902,7 +2066,9 @@ index 0000000000..ddf7e574fb
 +    {
 +        try
 +        {
-+            stream.Seek(-bytesBehindLiveEdge, SeekOrigin.End);
++            long targetPosition = Math.Max(0, stream.Length - bytesBehindLiveEdge);
++            targetPosition -= targetPosition % MpegTsPacketSize;
++            stream.Seek(targetPosition, SeekOrigin.Begin);
 +        }
 +        catch (IOException)
 +        {
@@ -1911,7 +2077,7 @@ index 0000000000..ddf7e574fb
 +    }
 +}
 diff --git a/src/Jellyfin.LiveTv/TunerHosts/SharedHttpStream.cs b/src/Jellyfin.LiveTv/TunerHosts/SharedHttpStream.cs
-index 5ef04ad9e9..d81443b8a7 100644
+index 5ef04ad9e9..15b23cd8da 100644
 --- a/src/Jellyfin.LiveTv/TunerHosts/SharedHttpStream.cs
 +++ b/src/Jellyfin.LiveTv/TunerHosts/SharedHttpStream.cs
 @@ -1,7 +1,10 @@
@@ -1925,7 +2091,7 @@ index 5ef04ad9e9..d81443b8a7 100644
  using System.Globalization;
  using System.IO;
  using System.Net.Http;
-@@ -46,31 +49,107 @@ namespace Jellyfin.LiveTv.TunerHosts
+@@ -46,31 +49,109 @@ namespace Jellyfin.LiveTv.TunerHosts
              LiveStreamCancellationTokenSource.Token.ThrowIfCancellationRequested();
  
              var mediaSource = OriginalMediaSource;
@@ -1946,25 +2112,20 @@ index 5ef04ad9e9..d81443b8a7 100644
 -            var response = await _httpClientFactory.CreateClient(NamedClient.Default)
 -                .GetAsync(url, HttpCompletionOption.ResponseHeadersRead, CancellationToken.None)
 -                .ConfigureAwait(false);
--
--            var taskCompletionSource = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-+            var openTimeoutMs = Math.Max(0, ConfigurationManager.GetEncodingOptions().LiveStreamOpenTimeoutMs ?? 15000);
++            var openTimeoutMs = Math.Max(0, ConfigurationManager.GetEncodingOptions().LiveStreamOpenTimeoutMs ?? 30000);
 +            using var openCts = CancellationTokenSource.CreateLinkedTokenSource(openCancellationToken);
 +            if (openTimeoutMs > 0)
 +            {
 +                openCts.CancelAfter(openTimeoutMs);
 +            }
- 
--            _ = StartStreaming(response, taskCompletionSource, LiveStreamCancellationTokenSource.Token);
++
 +            var openToken = openCts.Token;
 +            // If the open deadline fires, stop the copy loop so a stalled origin cannot leak.
 +            await using var cancelLiveOnOpenTimeout = openToken.Register(() =>
 +            {
 +                _ = LiveStreamCancellationTokenSource.CancelAsync();
 +            });
- 
--            MediaSource.Path = _appHost.GetApiUrlForLocalAccess() + "/LiveTv/LiveStreamFiles/" + UniqueId + "/stream.ts";
--            MediaSource.Protocol = MediaProtocol.Http;
++
 +            var openStarted = DateTime.UtcNow;
 +            HttpResponseMessage response = null;
 +            try
@@ -1984,13 +2145,17 @@ index 5ef04ad9e9..d81443b8a7 100644
 +                    UniqueId);
 +
 +                var taskCompletionSource = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-+
+ 
+-            var taskCompletionSource = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 +                _ = StartStreaming(response, taskCompletionSource, LiveStreamCancellationTokenSource.Token);
 +                response = null; // ownership transferred to StartStreaming
-+
+ 
+-            _ = StartStreaming(response, taskCompletionSource, LiveStreamCancellationTokenSource.Token);
 +                MediaSource.Path = _appHost.GetApiUrlForLocalAccess() + "/LiveTv/LiveStreamFiles/" + UniqueId + "/stream.ts";
 +                MediaSource.Protocol = MediaProtocol.Http;
-+
+ 
+-            MediaSource.Path = _appHost.GetApiUrlForLocalAccess() + "/LiveTv/LiveStreamFiles/" + UniqueId + "/stream.ts";
+-            MediaSource.Protocol = MediaProtocol.Http;
 +                var bufferPathHost = Uri.TryCreate(MediaSource.Path, UriKind.Absolute, out var bufferUri) ? bufferUri.Host : null;
 +                Logger.LogInformation(
 +                    "Live stream buffer path ready StreamType={StreamType} UniqueId={UniqueId} BufferPathHost={BufferPathHost} OriginalStreamId={OriginalStreamId}",
@@ -1998,7 +2163,9 @@ index 5ef04ad9e9..d81443b8a7 100644
 +                    UniqueId,
 +                    bufferPathHost,
 +                    OriginalStreamId);
-+
+ 
+-            var res = await taskCompletionSource.Task.ConfigureAwait(false);
+-            if (!res)
 +                var firstByteStarted = DateTime.UtcNow;
 +                var res = await taskCompletionSource.Task.WaitAsync(openToken).ConfigureAwait(false);
 +                var firstByteMs = (DateTime.UtcNow - firstByteStarted).TotalMilliseconds;
@@ -2015,8 +2182,10 @@ index 5ef04ad9e9..d81443b8a7 100644
 +                    throw new EndOfStreamException(string.Format(CultureInfo.InvariantCulture, "Zero bytes copied from stream {0}", GetType().Name));
 +                }
 +            }
-+            catch (OperationCanceledException) when (openCts.IsCancellationRequested && !openCancellationToken.IsCancellationRequested)
-+            {
++            catch (OperationCanceledException ex) when (openCts.IsCancellationRequested && !openCancellationToken.IsCancellationRequested)
+             {
+-                Logger.LogWarning("Zero bytes copied from stream {StreamType} to {FilePath} but no exception raised", GetType().Name, TempFilePath);
+-                throw new EndOfStreamException(string.Format(CultureInfo.InvariantCulture, "Zero bytes copied from stream {0}", GetType().Name));
 +                Logger.LogWarning(
 +                    "Live stream open timed out StreamType={StreamType} OriginHost={OriginHost} OpenTimeoutMs={OpenTimeoutMs} ElapsedMs={ElapsedMs} UniqueId={UniqueId}",
 +                    typeName,
@@ -2024,20 +2193,18 @@ index 5ef04ad9e9..d81443b8a7 100644
 +                    openTimeoutMs,
 +                    (DateTime.UtcNow - openStarted).TotalMilliseconds,
 +                    UniqueId);
++                MarkStreamEnded(new TimeoutException($"Live stream open timed out after {openTimeoutMs}ms", ex));
 +                await LiveStreamCancellationTokenSource.CancelAsync().ConfigureAwait(false);
 +                if (response is not null)
 +                {
 +                    response.Dispose();
 +                }
- 
--            var res = await taskCompletionSource.Task.ConfigureAwait(false);
--            if (!res)
++
 +                throw;
 +            }
-+            catch
-             {
--                Logger.LogWarning("Zero bytes copied from stream {StreamType} to {FilePath} but no exception raised", GetType().Name, TempFilePath);
--                throw new EndOfStreamException(string.Format(CultureInfo.InvariantCulture, "Zero bytes copied from stream {0}", GetType().Name));
++            catch (Exception ex)
++            {
++                MarkStreamEnded(ex);
 +                await LiveStreamCancellationTokenSource.CancelAsync().ConfigureAwait(false);
 +                if (response is not null)
 +                {
@@ -2048,8 +2215,12 @@ index 5ef04ad9e9..d81443b8a7 100644
              }
          }
  
-@@ -81,55 +160,71 @@ namespace Jellyfin.LiveTv.TunerHosts
+@@ -79,57 +160,129 @@ namespace Jellyfin.LiveTv.TunerHosts
+             return Task.Run(
+                 async () =>
                  {
++                    var readTimeoutMs = Math.Max(0, ConfigurationManager.GetEncodingOptions().LiveStreamReadTimeoutMs ?? 15000);
++                    Exception streamFailure = null;
                      try
                      {
 -                        Logger.LogInformation("Beginning {StreamType} stream to {FilePath}", GetType().Name, TempFilePath);
@@ -2058,6 +2229,7 @@ index 5ef04ad9e9..d81443b8a7 100644
                          {
                              var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
                              await using (stream.ConfigureAwait(false))
++                            using (var readTimeoutCts = readTimeoutMs > 0 ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken) : null)
                              {
 -                                var fileStream = new FileStream(
 -                                    TempFilePath,
@@ -2084,8 +2256,46 @@ index 5ef04ad9e9..d81443b8a7 100644
 +                                        bool resolved = false;
 +                                        int read;
 +
-+                                        while ((read = await stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) != 0)
++                                        while (true)
 +                                        {
++                                            if (readTimeoutMs > 0)
++                                            {
++                                                readTimeoutCts.CancelAfter(readTimeoutMs);
++                                                try
++                                                {
++                                                    read = await stream.ReadAsync(buffer, readTimeoutCts.Token).ConfigureAwait(false);
++                                                }
++                                                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
++                                                {
++                                                    throw new TimeoutException(string.Format(
++                                                        CultureInfo.InvariantCulture,
++                                                        "No data received from live stream for {0}ms",
++                                                        readTimeoutMs));
++                                                }
++                                                finally
++                                                {
++                                                    readTimeoutCts.CancelAfter(Timeout.Infinite);
++                                                }
++                                            }
++                                            else
++                                            {
++                                                read = await stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
++                                            }
++
++                                            if (read == 0)
++                                            {
++                                                Logger.LogWarning(
++                                                    "Live stream ended (EOF) StreamType={StreamType} UniqueId={UniqueId} Directory={Directory}",
++                                                    GetType().Name,
++                                                    UniqueId,
++                                                    ChunkDirectory);
++                                                streamFailure = new EndOfStreamException(string.Format(
++                                                    CultureInfo.InvariantCulture,
++                                                    "Live stream {0} ended unexpectedly",
++                                                    UniqueId));
++                                                break;
++                                            }
++
 +                                            cancellationToken.ThrowIfCancellationRequested();
 +
 +                                            await fileStream.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
@@ -2117,19 +2327,34 @@ index 5ef04ad9e9..d81443b8a7 100644
                              }
                          }
                      }
++                    catch (TimeoutException ex)
++                    {
++                        Logger.LogError(
++                            ex,
++                            "Live stream read timed out StreamType={StreamType} UniqueId={UniqueId} ReadTimeoutMs={ReadTimeoutMs} Directory={Directory}",
++                            GetType().Name,
++                            UniqueId,
++                            readTimeoutMs,
++                            ChunkDirectory);
++                        streamFailure = ex;
++                        openTaskCompletionSource.TrySetException(ex);
++                    }
                      catch (OperationCanceledException ex)
                      {
 -                        Logger.LogInformation("Copying of {StreamType} to {FilePath} was canceled", GetType().Name, TempFilePath);
 +                        Logger.LogInformation("Copying of {StreamType} to {Directory} was canceled", GetType().Name, ChunkDirectory);
++                        streamFailure = ex;
                          openTaskCompletionSource.TrySetException(ex);
                      }
                      catch (Exception ex)
                      {
 -                        Logger.LogError(ex, "Error copying live stream {StreamType} to {FilePath}", GetType().Name, TempFilePath);
 +                        Logger.LogError(ex, "Error copying live stream {StreamType} to {Directory}", GetType().Name, ChunkDirectory);
++                        streamFailure = ex;
                          openTaskCompletionSource.TrySetException(ex);
                      }
  
++                    MarkStreamEnded(streamFailure);
                      openTaskCompletionSource.TrySetResult(false);
  
                      EnableStreamSharing = false;
@@ -2147,10 +2372,10 @@ index 5ef04ad9e9..d81443b8a7 100644
  }
 diff --git a/tests/Jellyfin.LiveTv.Tests/TunerHosts/RollingChunkStreamTests.cs b/tests/Jellyfin.LiveTv.Tests/TunerHosts/RollingChunkStreamTests.cs
 new file mode 100644
-index 0000000000..81044755f0
+index 0000000000..161cf20819
 --- /dev/null
 +++ b/tests/Jellyfin.LiveTv.Tests/TunerHosts/RollingChunkStreamTests.cs
-@@ -0,0 +1,220 @@
+@@ -0,0 +1,272 @@
 +using System;
 +using System.Collections.Generic;
 +using System.IO;
@@ -2294,7 +2519,9 @@ index 0000000000..81044755f0
 +        // Build a file larger than the 40 KB read-ahead window at 160 kbps so we can verify
 +        // the stream starts from near the end rather than the beginning.
 +        const int seekBackBytes = 40_000;
-+        var prefix = new byte[seekBackBytes]; // zeros
++        // File length minus seekBackBytes is a multiple of the 188-byte MPEG-TS packet size
++        // (40188 - 40000 = 188), so the aligned start position is 188 and exactly 40000 bytes remain.
++        var prefix = new byte[seekBackBytes + 180]; // zeros
 +        var sentinel = Encoding.UTF8.GetBytes("SENTINEL");
 +        var fileBytes = new byte[prefix.Length + sentinel.Length];
 +        prefix.CopyTo(fileBytes, 0);
@@ -2305,7 +2532,7 @@ index 0000000000..81044755f0
 +
 +        using var stream = new RollingChunkStream(chunkPaths, new object(), _logger, seekToLiveEdge: true, sourceBitrate: 160_000);
 +
-+        // The stream should be positioned two seconds behind the 160 kbps live edge.
++        // The stream should be positioned two seconds behind the 160 kbps live edge on a packet boundary.
 +        var buffer = new byte[fileBytes.Length];
 +        int totalRead = 0;
 +        int read;
@@ -2316,6 +2543,56 @@ index 0000000000..81044755f0
 +
 +        Assert.Contains(sentinel, buffer[..totalRead]);
 +        Assert.Equal(seekBackBytes, totalRead);
++    }
++
++    [Fact]
++    public async Task ReadAsync_AlignsSeekToMpegTsPacketBoundary()
++    {
++        // 8000 bps with a 2s read-ahead gives a 2000-byte high-water mark.
++        // Target position = 2500 - 2000 = 500; aligned down to the previous 188-byte packet = 376.
++        var fileBytes = new byte[2500];
++        for (int i = 0; i < fileBytes.Length; i++)
++        {
++            fileBytes[i] = (byte)(i % 251);
++        }
++
++        var path = WriteChunk("chunk_0.ts", fileBytes);
++        var chunkPaths = new List<string> { path };
++
++        using var stream = new RollingChunkStream(chunkPaths, new object(), _logger, seekToLiveEdge: true, sourceBitrate: 8000);
++
++        var buffer = new byte[fileBytes.Length];
++        int read = await stream.ReadAsync(buffer, TestContext.Current.CancellationToken);
++
++        Assert.Equal(fileBytes.Length - 376, read);
++        Assert.Equal(fileBytes[376..], buffer[..read]);
++    }
++
++    [Fact]
++    public async Task ReadAsync_DrainsBufferedDataThenThrows_WhenWriterEnded()
++    {
++        var data = Encoding.UTF8.GetBytes("final buffered bytes");
++        var path = WriteChunk("chunk_0.ts", data);
++        var chunkPaths = new List<string> { path };
++        var writerFailure = new EndOfStreamException("upstream ended");
++
++        using var stream = new RollingChunkStream(
++            chunkPaths,
++            new object(),
++            _logger,
++            seekToLiveEdge: false,
++            sourceBitrate: 8_000_000,
++            isWriterEnded: () => true,
++            getWriterFailure: () => writerFailure);
++
++        var buffer = new byte[data.Length];
++        int read = await stream.ReadAsync(buffer, TestContext.Current.CancellationToken);
++
++        Assert.Equal(data.Length, read);
++        Assert.Equal(data, buffer);
++
++        var exception = await Assert.ThrowsAsync<IOException>(() => stream.ReadAsync(buffer, TestContext.Current.CancellationToken).AsTask());
++        Assert.Contains("upstream ended", exception.Message, StringComparison.Ordinal);
 +    }
 +
 +    [Fact]

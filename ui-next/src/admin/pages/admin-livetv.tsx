@@ -3,6 +3,8 @@ import type { AdminApi } from '../admin-api';
 import type { JellyfinSession, ListingsProviderInfo, TunerHostInfo } from '../types';
 import { PageShell, Card, StatusChip, Empty, Tabs, DataTable, ConfirmButton, ConfigSection } from '../ui';
 import { DVR_FIELDS } from '../server-settings';
+import { ENCODING_CONFIG_PATH } from '../transcoding-settings';
+import { LIVE_TV_STREAM_FIELDS } from '../livetv-settings';
 import { AdminLiveTvTuners } from './admin-livetv-tuners';
 import { AdminLiveTvGuide } from './admin-livetv-guide';
 import { resourceErrors, settle } from '../admin-state';
@@ -73,10 +75,11 @@ export function AdminLiveTv({ adminApi: api, onNavigate }: { adminApi: AdminApi;
 
     const hasLiveTv = info?.IsEnabled === true || tuners.length > 0 || channels.length > 0;
     return <PageShell title={t('Live TV')} subtitle={t('Tuners, guide, channels, Multiview and RBAC allowlists')}>
-        <Tabs tabs={['Overview', 'Tuners', 'Guide', 'Channels', 'Sessions', 'Recordings', 'DVR settings']} value={tab} onPick={setTab} />
+        <Tabs tabs={['Overview', 'Tuners', 'Guide', 'Channels', 'Sessions', 'Recordings', 'Stream settings', 'DVR settings']} value={tab} onPick={setTab} />
         {loadErrors.length > 0 && <p role="alert" class="ad-error">{t('Some Live TV data could not be loaded. {0}', loadErrors.join('; '))}</p>}
+        {tab === 'Stream settings' && <ConfigSection api={api} path={ENCODING_CONFIG_PATH} title={t('Live TV streams')} fields={LIVE_TV_STREAM_FIELDS} note={t('Leave a number empty to use the server default.')} />}
         {tab === 'DVR settings' && <ConfigSection api={api} path="/System/Configuration/livetv" title={t('Recording settings')} fields={DVR_FIELDS} note={t('Jellyfin has no global retention limit; per-series rules keep a set number of episodes.')} />}
-        {!hasLiveTv && tab !== 'Tuners' && tab !== 'Guide' && tab !== 'DVR settings' && <Card title={t('Live TV')}><Empty muted>{loadErrors.length ? t('Live TV status is unavailable') : t('Live TV is not configured on this server')}</Empty><button class="ad-btn" onClick={() => setTab('Tuners')}>{t('Add tuner')}</button></Card>}
+        {!hasLiveTv && tab !== 'Tuners' && tab !== 'Guide' && tab !== 'Stream settings' && tab !== 'DVR settings' && <Card title={t('Live TV')}><Empty muted>{loadErrors.length ? t('Live TV status is unavailable') : t('Live TV is not configured on this server')}</Empty><button class="ad-btn" onClick={() => setTab('Tuners')}>{t('Add tuner')}</button></Card>}
         {tab === 'Tuners' && <AdminLiveTvTuners api={api} tuners={tuners} types={types} onChanged={load} />}
         {tab === 'Guide' && <AdminLiveTvGuide api={api} providers={providers} tuners={tuners} onChanged={load} />}
         {hasLiveTv && tab === 'Overview' && <div class="ad-grid2">
