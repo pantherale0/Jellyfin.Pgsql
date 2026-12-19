@@ -1905,7 +1905,7 @@ index 0000000000..c3ee52c4b1
 +        }
 +    }
 +
-+    private bool IsWriterEnded => _isWriterEnded?.Invoke() ?? false;
++    private bool IsWriterEnded() => _isWriterEnded?.Invoke() ?? false;
 +
 +    private bool HasReadAhead()
 +    {
@@ -1913,7 +1913,7 @@ index 0000000000..c3ee52c4b1
 +        long bufferedBytes = GetBufferedBytes(requiredBytes);
 +        if (bufferedBytes < requiredBytes)
 +        {
-+            if (IsWriterEnded && bufferedBytes > 0)
++            if (IsWriterEnded() && bufferedBytes > 0)
 +            {
 +                // The writer has finished; let readers drain the remaining buffered tail.
 +                _isBuffering = false;
@@ -1930,7 +1930,7 @@ index 0000000000..c3ee52c4b1
 +
 +    private void ThrowIfWriterEnded()
 +    {
-+        if (!IsWriterEnded)
++        if (!IsWriterEnded())
 +        {
 +            return;
 +        }
